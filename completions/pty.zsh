@@ -20,7 +20,6 @@ _pty() {
     'exec:Replace the current session process'
     'peek:Print current screen (or follow / wait-for-text)'
     'send:Send text or key events'
-    'events:Follow event log'
     'list:List sessions'
     'ls:Alias for list'
     'stats:Live CPU / memory / PIDs'
@@ -31,7 +30,6 @@ _pty() {
     'gc:Reconciliation pass'
     'tag:Read / write tags on one session'
     'tag-multi:Bulk tag ops across sessions'
-    'emit:Publish a user.* event'
     'rename:Set / show / clear displayName'
     'up:Start sessions from pty.toml'
     'down:Stop sessions from pty.toml'
@@ -90,15 +88,6 @@ _pty() {
             '--paste[Wrap in bracketed-paste markers]' \
             '1:session:_pty_sessions'
           ;;
-        events)
-          _arguments \
-            '--all[Follow every session, interleaved]' \
-            '--recent[Print recent + exit]' \
-            '--json[Emit JSON]' \
-            '--wait[Wait for a specific event type]' \
-            '(t --timeout){t,--timeout}[Timeout (seconds) for --wait]' \
-            '1:session:_pty_sessions'
-          ;;
         list|ls)
           _arguments \
             '--json[Emit JSON]' \
@@ -150,12 +139,6 @@ _pty() {
             '--rm[Remove tag key (repeatable)]' \
             '--json[Emit JSON]' \
             '(y --yes){y,--yes}[Confirm --all + write]' \
-            '1:session:_pty_sessions'
-          ;;
-        emit)
-          _arguments \
-            '--json[JSON payload]' \
-            '--text[Text payload]' \
             '1:session:_pty_sessions'
           ;;
         rename)

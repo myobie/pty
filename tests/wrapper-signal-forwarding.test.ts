@@ -10,10 +10,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const wrapperPath = path.join(__dirname, "..", "bin", "pty");
+const cliPath = path.join(__dirname, "..", "dist", "cli.js");
 const nodeBin = process.execPath;
 
 const sessionDirs: string[] = [];
@@ -50,14 +51,25 @@ function isAlive(pid: number): boolean {
 }
 
 describe("bin/pty signal forwarding", () => {
-  it("propagates SIGTERM to the inner cli.js (events --all is long-lived)", async () => {
+  it("propagates SIGTERM to the inner cli.js (peek --wait is long-lived)", async () => {
     const sessionDir = makeSessionDir();
 
-    // `events --all` is a long-lived command that registers a SIGINT
-    // handler and runs an EventFollower until the process is signalled.
-    // Same shape as the supervisor used to be: long-running, owns file
-    // watchers, must exit cleanly when the wrapper relays a signal.
-    const wrapper = spawn(nodeBin, [wrapperPath, "events", "--all"], {
+    // A background session for `peek --wait` to watch.
+    const run = spawnSync(nodeBin, [cliPath, "run", "-d", "--id", "wrapsig", "--", "cat"], {
+      env: { ...process.env, PTY_SESSION_DIR: sessionDir },
+      encoding: "utf-8",
+      timeout: 15000,
+    });
+    expect(run.status, run.stderr).toBe(0);
+    try {
+      const daemonPid = parseInt(fs.readFileSync(path.join(sessionDir, "wrapsig.pid"), "utf-8").trim(), 10);
+      if (daemonPid > 0) trackedPids.push(daemonPid);
+    } catch {}
+
+    // `peek --wait` for text that never appears is a long-lived command:
+    // it blocks until the process is signalled (or the timeout, which is
+    // far beyond this test). It must die when the wrapper relays a signal.
+    const wrapper = spawn(nodeBin, [wrapperPath, "peek", "--wait", "NEVER_APPEARS_ON_SCREEN", "-t", "60", "wrapsig"], {
       env: { ...process.env, PTY_SESSION_DIR: sessionDir },
       stdio: ["ignore", "pipe", "pipe"],
     });

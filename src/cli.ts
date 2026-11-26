@@ -32,11 +32,6 @@ import {
   type SessionMetadata,
 } from "./sessions.ts";
 import { spawnDaemon, resolveCommand } from "./spawn.ts";
-import {
-  EventFollower, EventWriter, EventType,
-  readRecentEvents, formatEvent,
-  emitUserEvent,
-} from "./events.ts";
 import { readPtyFile, commandWithEnvExports, type PtySessionDef } from "./ptyfile.ts";
 import { extractFilterTags as extractFilterTagsImpl, matchesAllTags, isReservedTagKey } from "./tags.ts";
 import { parseDuration, formatDuration } from "./duration.ts";
@@ -154,21 +149,6 @@ Examples:
   pty send myserver "hello"
   pty send myserver --seq "git status" --seq key:return        # 0.3s gap by default`,
 
-  events: `Usage: pty events [--all | <ref>] [--recent] [--json] [--wait <type> [-t <sec>]]
-
-Follow a session's event log (bell, title, notifications, tag/rename changes, user.* events).
-
-Flags:
-  --all                Follow every session, interleaved (omit <ref>)
-  --recent             Print recent events and exit (don't follow)
-  --json               Emit raw JSONL
-  --wait <type>        Block until an event of <type> appears
-  -t, --timeout <sec>  Timeout (seconds) for --wait
-
-Examples:
-  pty events myserver
-  pty events --recent --json myserver`,
-
   list: `Usage: pty list [--json] [--tags] [--filter-tag k=v] [--status <s>] [--summary]
 
 List sessions (alias: pty ls). User tags show by default.
@@ -220,7 +200,7 @@ Examples:
 
   rm: `Usage: pty rm <ref>
 
-Remove an exited session's files (socket/pid/json/events) (alias: pty remove).
+Remove an exited session's files (socket/pid/json) (alias: pty remove).
 Won't remove a running session — kill it first.
 
 Examples:
@@ -277,22 +257,6 @@ Flags:
 Examples:
   pty tag-multi --filter-tag role=web env=prod
   pty tag-multi --all --json`,
-
-  emit: `Usage: pty emit <type> [--json <payload>] [--text <string>]
-       pty emit <ref> <type> [--json <payload>] [--text <string>]
-
-Publish a user.* event to a session's event log. Inside a session the ref
-defaults to $PTY_SESSION. Types must start with "user." — "session_*", "state.*",
-"bell", etc. are reserved.
-
-Flags:
-  --json <payload>     Attach a JSON payload
-  --text <string>     Attach a text payload
-
-Examples:
-  pty emit user.build-done
-  pty emit user.progress --json '{"pct": 40}'
-  pty emit myserver user.tests-passed --json '{"n": 42}'`,
 
   rename: `Usage: pty rename <new-display-name>          Inside a session: set displayName
        pty rename <ref> <new-display-name>    Outside: set displayName on <ref>
@@ -379,10 +343,6 @@ Observe:
   pty peek --full <ref>                   Print full scrollback (not just the viewport)
   pty peek --wait "text" [-t N] <ref>     Wait until text appears (optional timeout in seconds)
   pty peek -f <ref>                       Follow output read-only (Ctrl+\\ to stop)
-  pty events <ref>                        Follow events from a session
-  pty events --all                        Follow events from every session, interleaved
-  pty events --recent <ref>               Print recent events and exit
-  pty events --json <ref>                 Emit raw JSONL
   pty stats                               Live CPU / memory / PIDs for every session
   pty stats <ref>                         Live metrics for a single session
   pty stats --json                        Emit stats as JSON (one snapshot)
@@ -403,8 +363,6 @@ Modify:
                                           Selector (one of): --all | --filter-tag k=v | <ref>...
                                           Ops (any of): key=value | --rm key
                                           --all + write requires --yes
-  pty emit user.<type> [--json <p>] [--text <s>]     Publish a user.* event (inside a session)
-  pty emit <ref> user.<type> [...]        Same, targeting a specific session
 
 Lifecycle:
   pty restart <ref>                       SIGTERM + respawn using stored metadata (prompts if running)
@@ -439,7 +397,7 @@ Global:
 
 Session references (<ref>): the on-disk id (validated: [A-Za-z0-9._-], ≤ 255 chars,
 socket path ≤ 104 bytes), or a displayName. Inside a session, most commands default
-to $PTY_SESSION when the ref is omitted (see 'pty rename', 'pty exec', 'pty emit').
+to $PTY_SESSION when the ref is omitted (see 'pty rename', 'pty exec').
 
 Env:
   PTY_ROOT                Registry dir (default ~/.local/state/pty). Canonical.
@@ -980,37 +938,6 @@ async function main(): Promise<void> {
       break;
     }
 
-    case "events": {
-      let all = false;
-      let recent = false;
-      let json = false;
-      let waitEventType: string | null = null;
-      let eventsTimeout = 0;
-      let ei = 1;
-      while (ei < args.length && args[ei].startsWith("-")) {
-        if (args[ei] === "--all") { all = true; ei++; }
-        else if (args[ei] === "--recent") { recent = true; ei++; }
-        else if (args[ei] === "--json") { json = true; ei++; }
-        else if (args[ei] === "--wait" && ei + 1 < args.length) { waitEventType = args[ei + 1]; ei += 2; }
-        else if ((args[ei] === "-t" || args[ei] === "--timeout") && ei + 1 < args.length) { eventsTimeout = parseFloat(args[ei + 1]); ei += 2; }
-        else break;
-      }
-      const eventsName = args[ei];
-
-      if (!all && !eventsName) {
-        console.error("Usage: pty events [--all] [--recent] [--json] [--wait <type>] [-t <seconds>] [<name>]");
-        process.exit(1);
-      }
-
-      let resolvedEventsName: string | null = null;
-      if (eventsName) {
-        resolvedEventsName = await resolveRef(eventsName);
-      }
-
-      await cmdEvents(resolvedEventsName, { all, recent, json, waitEventType, timeout: eventsTimeout });
-      break;
-    }
-
     case "list":
     case "ls": {
       const listArgs = args.slice();
@@ -1244,11 +1171,6 @@ async function main(): Promise<void> {
 
     case "tag-multi": {
       await cmdTagMulti(args.slice(1));
-      break;
-    }
-
-    case "emit": {
-      await cmdEmit(args.slice(1));
       break;
     }
 
@@ -1532,7 +1454,6 @@ async function cmdExec(command: string, cmdArgs: string[]): Promise<void> {
   }
 
   // Update metadata with the new command
-  const previousCommand = meta.displayCommand ?? [meta.command, ...(meta.args ?? [])].join(" ");
   const displayCommand = [command, ...cmdArgs].join(" ");
   writeMetadata(sessionName, {
     ...meta,
@@ -1540,17 +1461,6 @@ async function cmdExec(command: string, cmdArgs: string[]): Promise<void> {
     args: cmdArgs,
     displayCommand,
   });
-
-  // Emit exec event
-  const writer = new EventWriter(sessionName);
-  writer.append({
-    session: sessionName,
-    type: EventType.SESSION_EXEC,
-    ts: new Date().toISOString(),
-    previousCommand,
-    command: displayCommand,
-  } as any);
-  await writer.flush();
 
   // Replace this process with the new command
   const result = spawnSync(resolved, cmdArgs, {
@@ -2632,74 +2542,6 @@ Examples:
   pty tag-multi --all --yes audit=2026-04-25`);
 }
 
-// --- emit: publish a user.* event to a session's events log ---
-
-async function cmdEmit(argv: string[]): Promise<void> {
-  // pty emit <type> [--json <payload>] [--text <string>]
-  // pty emit <ref> <type> [--json <payload>] [--text <string>]
-  // Inside a session, $PTY_SESSION provides the default ref.
-  let ref: string | null = null;
-  let type: string | null = null;
-  let jsonStr: string | null = null;
-  let textStr: string | null = null;
-  const positional: string[] = [];
-
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--json" && i + 1 < argv.length) { jsonStr = argv[++i]; continue; }
-    if (a === "--text" && i + 1 < argv.length) { textStr = argv[++i]; continue; }
-    if (a === "-h" || a === "--help") {
-      printEmitHelp();
-      return;
-    }
-    positional.push(a);
-  }
-
-  if (positional.length === 2) { ref = positional[0]; type = positional[1]; }
-  else if (positional.length === 1) { ref = null; type = positional[0]; }
-  else {
-    printEmitHelp();
-    process.exit(1);
-  }
-
-  // Default to $PTY_SESSION when no explicit ref given.
-  if (ref == null) ref = process.env.PTY_SESSION ?? null;
-  if (!ref) {
-    console.error("pty emit: no session ref given and not running inside a pty session");
-    console.error("  tip: run inside a pty session, or: pty emit <session-ref> <type>");
-    process.exit(1);
-  }
-
-  const resolvedName = await resolveRef(ref);
-
-  let data: unknown;
-  if (jsonStr != null) {
-    try { data = JSON.parse(jsonStr); }
-    catch (e: any) {
-      console.error(`pty emit: --json payload is not valid JSON: ${e.message}`);
-      process.exit(1);
-    }
-  }
-
-  try {
-    const event = await emitUserEvent(resolvedName, type!, {
-      ...(data !== undefined ? { data } : {}),
-      ...(textStr != null ? { text: textStr } : {}),
-    });
-    // Silent by default; -v isn't implemented. Return the type so scripts
-    // can chain `pty emit ... | ...` if they want.
-    void event;
-  } catch (e: any) {
-    console.error(e.message);
-    process.exit(1);
-  }
-}
-
-function printEmitHelp(): void {
-  // Single source of truth: same text as `pty emit --help`.
-  console.log(COMMAND_HELP.emit);
-}
-
 // (state / wrap / unwrap removed in the lean-core pass — smalltalk's
 //  folder + bus own agent state; wrap was orthogonal shim generation
 //  that isn't part of the session-primitive contract.)
@@ -3054,94 +2896,6 @@ async function cmdRestart(
   }
 
   doAttach(name);
-}
-
-async function cmdEvents(
-  name: string | null,
-  opts: { all: boolean; recent: boolean; json: boolean; waitEventType: string | null; timeout: number }
-): Promise<void> {
-  if (opts.recent) {
-    if (!name) {
-      console.error("--recent requires a session name.");
-      process.exit(1);
-    }
-    const events = readRecentEvents(name);
-    if (events.length === 0) {
-      console.log(`No recent events for "${name}".`);
-      return;
-    }
-    for (const event of events) {
-      console.log(opts.json ? JSON.stringify(event) : formatEvent(event));
-    }
-    return;
-  }
-
-  // Follow mode: verify session exists if a specific name was given
-  if (name) {
-    const session = await getSession(name);
-    if (!session) {
-      console.error(`Session "${name}" not found.`);
-      process.exit(1);
-    }
-  }
-
-  // Wait mode: block until a specific event type appears
-  if (opts.waitEventType) {
-    if (!name) {
-      console.error("--wait requires a session name.");
-      process.exit(1);
-    }
-    const timeoutMs = opts.timeout > 0 ? opts.timeout * 1000 : 0;
-    const start = Date.now();
-
-    return new Promise<void>((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
-
-      const follower = new EventFollower({
-        names: [name!],
-        onEvent: (event) => {
-          if (event.type === opts.waitEventType) {
-            if (timer) clearTimeout(timer);
-            console.log(opts.json ? JSON.stringify(event) : formatEvent(event));
-            follower.stop();
-            resolve();
-          }
-        },
-      });
-
-      follower.start();
-
-      if (timeoutMs > 0) {
-        timer = setTimeout(() => {
-          follower.stop();
-          console.error(`Timed out after ${opts.timeout}s waiting for "${opts.waitEventType}" event.`);
-          process.exit(1);
-        }, timeoutMs);
-      }
-
-      process.on("SIGINT", () => {
-        follower.stop();
-        process.exit(0);
-      });
-    });
-  }
-
-  const follower = new EventFollower({
-    names: opts.all ? undefined : name ? [name] : undefined,
-    onEvent: (event) => {
-      console.log(opts.json ? JSON.stringify(event) : formatEvent(event));
-    },
-  });
-
-  follower.start();
-
-  process.on("SIGINT", () => {
-    follower.stop();
-    process.exit(0);
-  });
-
-  // Keep the process alive while watchers are active
-  setInterval(() => {}, 60_000);
 }
 
 async function cmdTest(args: string[]): Promise<void> {

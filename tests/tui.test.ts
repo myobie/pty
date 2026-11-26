@@ -797,8 +797,8 @@ describe("interactive TUI", () => {
       await tui.waitForText(a, 10000);
 
       // While the TUI sits idle on the home screen, create a new session
-      // out of band. The dir-watch + EventFollower wiring should pick up
-      // session_start (or the new .json file) and refresh sessions.
+      // out of band. The home-list auto-refresh poll should pick up the
+      // new .json file and refresh sessions.
       const b = uniqueName();
       const bg2 = await createBackgroundSession(sessionDir, b, "sh", ["-c", "sleep 300"], os.tmpdir());
       bgPids.push(bg2.pid);
@@ -847,8 +847,8 @@ describe("interactive TUI", () => {
       const before = tui.screenshot();
       expect(before.text).not.toContain("#role=web");
 
-      // Out-of-band tag change. EventFollower should pick up `tags_change`
-      // and the home list should re-render with the inline tag.
+      // Out-of-band tag change. The auto-refresh poll should pick up the
+      // metadata change and the home list should re-render with the inline tag.
       const r = spawn(nodeBin, [cliPath, "tag", name, "role=web"], {
         env: { ...process.env, PTY_SESSION_DIR: sessionDir },
         stdio: "ignore",

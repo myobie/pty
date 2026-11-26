@@ -30,7 +30,6 @@ import {
   reapOnExitDefault,
   type SessionMetadata,
 } from "./sessions.ts";
-import { EventWriter, clearEvents, EventType, type EventRecord } from "./events.ts";
 
 interface Client {
   socket: net.Socket;
@@ -244,19 +243,15 @@ export class PtyServer {
   private mouseTracking1002 = false; // button-motion tracking
   private mouseTracking1003 = false; // any-motion tracking
   private lastResizeTime = 0;
-  private eventWriter: EventWriter;
-  private lastTitle = "";
   readonly ready: Promise<void>;
   // Resolves when the child process's onExit has fired — used by close() to
-  // make sure session_exit has been queued to the event chain before we
-  // flush and exit the daemon. See flake #2.
+  // make sure the exit status has been recorded before the daemon exits.
   private childExited: Promise<void>;
   private resolveChildExited!: () => void;
 
   constructor(options: ServerOptions) {
     this.name = options.name;
     this.options = options;
-    this.eventWriter = new EventWriter(options.name);
     this.childExited = new Promise<void>((resolve) => {
       this.resolveChildExited = resolve;
     });
@@ -282,11 +277,7 @@ export class PtyServer {
           if (v === 1002) this.mouseTracking1002 = true;
           if (v === 1003) this.mouseTracking1003 = true;
           if (v === 1049 || v === 1047 || v === 47) this.altScreenActive = true;
-          if (v === 25) {
-            if (this.cursorHidden) this.emitEvent(EventType.CURSOR_VISIBLE);
-            this.cursorHidden = false;
-          }
-          if (v === 1004) this.emitEvent(EventType.FOCUS_REQUEST);
+          if (v === 25) this.cursorHidden = false;
         }
         return false;
       }
@@ -335,55 +326,6 @@ export class PtyServer {
         return false;
       }
     );
-
-    // ── Event detection ──
-
-    this.terminal.onBell(() => {
-      this.emitEvent(EventType.BELL);
-    });
-
-    this.terminal.onTitleChange((title: string) => {
-      if (title !== this.lastTitle) {
-        this.lastTitle = title;
-        this.emitEvent(EventType.TITLE_CHANGE, { value: title });
-      }
-    });
-
-    // iTerm2 desktop notification (OSC 9)
-    this.terminal.parser.registerOscHandler(9, (data: string) => {
-      this.emitEvent(EventType.NOTIFICATION, { body: data, source: "osc9" });
-      return false;
-    });
-
-    // Kitty notification (OSC 99) — key=value;key=value payload
-    this.terminal.parser.registerOscHandler(99, (data: string) => {
-      const fields: Record<string, string> = {};
-      for (const part of data.split(";")) {
-        const eq = part.indexOf("=");
-        if (eq !== -1) {
-          fields[part.slice(0, eq)] = part.slice(eq + 1);
-        }
-      }
-      this.emitEvent(EventType.NOTIFICATION, {
-        title: fields["title"] ?? fields["t"],
-        body: fields["body"] ?? fields["b"],
-        source: "osc99",
-      });
-      return false;
-    });
-
-    // rxvt notification (OSC 777) — notify;title;body
-    this.terminal.parser.registerOscHandler(777, (data: string) => {
-      const parts = data.split(";");
-      if (parts[0] === "notify" && parts.length >= 2) {
-        this.emitEvent(EventType.NOTIFICATION, {
-          title: parts[1],
-          body: parts.slice(2).join(";"),
-          source: "osc777",
-        });
-      }
-      return false;
-    });
 
     // ── Terminal query responses ──
     // Programs send queries expecting the terminal to respond on stdin.
@@ -510,10 +452,6 @@ export class PtyServer {
       const code = signal ? 128 + signal : exitCode;
       this.exitCode = code;
       this.broadcast(encodeExit(code));
-      this.emitEvent(EventType.SESSION_EXIT, {
-        exitCode: code,
-        ...(signal ? { signal } : {}),
-      });
       // Save exit status immediately so the session shows as "exited"
       // in pty list during the cleanup window. lastLines may be incomplete
       // here since PTY data could still be in-flight — close() will
@@ -525,7 +463,6 @@ export class PtyServer {
 
     // Create Unix socket server
     ensureSessionDir();
-    clearEvents(this.name);
     const socketPath = getSocketPath(this.name);
 
     // Remove stale socket if it exists
@@ -558,9 +495,6 @@ export class PtyServer {
           createdAt: new Date().toISOString(),
           ...(options.tags && Object.keys(options.tags).length > 0 ? { tags: options.tags } : {}),
           ...(options.displayName ? { displayName: options.displayName } : {}),
-        });
-        this.emitEvent(EventType.SESSION_START, {
-          ...(options.tags && Object.keys(options.tags).length > 0 ? { tags: options.tags } : {}),
         });
         if (settled) return;
         settled = true;
@@ -842,15 +776,6 @@ export class PtyServer {
     this.terminal.resize(cols, rows);
   }
 
-  private emitEvent(type: EventType, fields?: Record<string, unknown>): void {
-    this.eventWriter.append({
-      session: this.name,
-      type,
-      ts: new Date().toISOString(),
-      ...fields,
-    } as EventRecord);
-  }
-
   private broadcast(data: Buffer): void {
     for (const client of this.clients.values()) {
       client.socket.write(data);
@@ -938,16 +863,15 @@ export class PtyServer {
         try {
           this.ptyProcess.kill();
         } catch {}
-        // Wait for the child's onExit to fire (which enqueues session_exit)
-        // before draining the writer. Without this, SIGTERM-initiated
+        // Wait for the child's onExit to fire (which records the exit
+        // status) before resolving. Without this, SIGTERM-initiated
         // shutdowns race: kill() returns synchronously but onExit fires
-        // later, after we've already flushed. Bound with a short timeout in
-        // case the child never exits (shouldn't happen — we just killed it).
+        // later. Bound with a short timeout in case the child never exits
+        // (shouldn't happen — we just killed it).
         await Promise.race([
           this.childExited,
           new Promise<void>((r) => setTimeout(r, 2000)),
         ]);
-        try { await this.eventWriter.flush(); } catch {}
         resolve();
       });
     });
@@ -1059,8 +983,7 @@ if (process.argv[1]?.endsWith("/server.js")) {
   // Hard deadline for a graceful shutdown before the daemon force-exits. The
   // graceful path (server.close()) is itself only internally bounded on the
   // child-exit wait (~2s); the outer promise can still hang indefinitely if
-  // socketServer.close()'s callback never fires (a lingering/untracked socket)
-  // or eventWriter.flush() stalls. That is exactly how a restart wedged the
+  // socketServer.close()'s callback never fires (a lingering/untracked socket). That is exactly how a restart wedged the
   // daemon alive+orphaned (ppid=1), needing kill -9. This backstop guarantees
   // the daemon exits — and reaps its child — regardless. Env-overridable so
   // tests can force the backstop path deterministically.

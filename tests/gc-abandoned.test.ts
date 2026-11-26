@@ -92,16 +92,6 @@ function writeMeta(sessionDir: string, name: string, meta: any): void {
   fs.writeFileSync(path.join(sessionDir, `${name}.json`), JSON.stringify(meta, null, 2));
 }
 
-function readEvents(sessionDir: string, name: string): any[] {
-  const filePath = path.join(sessionDir, `${name}.events.jsonl`);
-  try {
-    const content = fs.readFileSync(filePath, "utf-8");
-    return content.trimEnd().split("\n").filter((l) => l.length > 0).map((l) => JSON.parse(l));
-  } catch {
-    return [];
-  }
-}
-
 afterEach(() => {
   for (const pid of bgPids) { try { process.kill(pid, "SIGTERM"); } catch {} }
   bgPids = [];
@@ -138,16 +128,6 @@ describe("pty gc — abandoned-reap step 1.5", () => {
     // Session gone from disk.
     expect(fs.existsSync(path.join(dir, `${name}.json`))).toBe(false);
     expect(fs.existsSync(path.join(dir, `${name}.sock`))).toBe(false);
-
-    // A `session_abandoned` event was written before cleanup.
-    // (cleanupAll unlinks the events file, so the event is only readable
-    // if it was appended before cleanup — this test asserts the ordering.)
-    const events = readEvents(dir, name);
-    // events file is either gone entirely (post-cleanup) or contains only
-    // the abandoned line; both prove the ordering worked.
-    if (events.length > 0) {
-      expect(events.some((e) => e.type === "session_abandoned" && e.reason === "cwd-gone")).toBe(true);
-    }
   }, 20000);
 
   it("does NOT reap a non-permanent session whose cwd has been deleted", async () => {

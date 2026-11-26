@@ -5,7 +5,7 @@ _pty() {
   COMPREPLY=()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  commands="run attach a exec peek send events list ls stats restart kill rm remove gc tag tag-multi emit rename up down test"
+  commands="run attach a exec peek send list ls stats restart kill rm remove gc tag tag-multi rename up down test"
 
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     if [[ "${cur}" == -* ]]; then
@@ -46,13 +46,6 @@ _pty() {
     send)
       if [[ "${cur}" == -* ]]; then
         COMPREPLY=($(compgen -W "--seq --with-delay --paste" -- "${cur}"))
-      else
-        COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
-      fi
-      ;;
-    events)
-      if [[ "${cur}" == -* ]]; then
-        COMPREPLY=($(compgen -W "--all --recent --json --wait -t --timeout" -- "${cur}"))
       else
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi
@@ -101,13 +94,6 @@ _pty() {
     tag-multi)
       if [[ "${cur}" == -* ]]; then
         COMPREPLY=($(compgen -W "--all --filter-tag --rm --json -y --yes" -- "${cur}"))
-      else
-        COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
-      fi
-      ;;
-    emit)
-      if [[ "${cur}" == -* ]]; then
-        COMPREPLY=($(compgen -W "--json --text" -- "${cur}"))
       else
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi

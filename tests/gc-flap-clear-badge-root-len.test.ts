@@ -67,8 +67,6 @@ function writeFlappingExited(
       ...extraTags,
     },
   }));
-  const evPath = path.join(sessionDir, `${name}.events.jsonl`);
-  if (!fs.existsSync(evPath)) fs.writeFileSync(evPath, "");
 }
 
 afterEach(() => {

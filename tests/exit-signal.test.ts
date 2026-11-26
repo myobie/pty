@@ -62,13 +62,6 @@ describe("pty surfaces a signal death (OOM SIGKILL) instead of losing it", () =>
     // Was exit 0 (clean finish) before the fix — a real crash that convoy's
     // nonzero gate would have missed. Now surfaced as 128 + SIGKILL(9) = 137.
     expect(meta.exitCode).toBe(137);
-
-    // The raw signal is also surfaced on the session_exit event.
-    const events = fs.readFileSync(path.join(dir, "sk.events.jsonl"), "utf8")
-      .trim().split("\n").map((l) => JSON.parse(l));
-    const exit = events.find((e) => e.type === "session_exit");
-    expect(exit.exitCode).toBe(137);
-    expect(exit.signal).toBe(9);
   }, 20000);
 
   it("a clean exit is unchanged (raw code, no signal)", async () => {
@@ -78,11 +71,5 @@ describe("pty surfaces a signal death (OOM SIGKILL) instead of losing it", () =>
     const meta = await waitForExit(dir, "ce");
     expect(meta.exitCode).toBe(5);
     expect(meta.signal).toBeUndefined();
-
-    const events = fs.readFileSync(path.join(dir, "ce.events.jsonl"), "utf8")
-      .trim().split("\n").map((l) => JSON.parse(l));
-    const exit = events.find((e) => e.type === "session_exit");
-    expect(exit.exitCode).toBe(5);
-    expect(exit.signal).toBeUndefined();
   }, 20000);
 });

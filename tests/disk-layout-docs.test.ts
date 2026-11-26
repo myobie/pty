@@ -1,9 +1,9 @@
 // Drift guard: docs/disk-layout.md is supposed to describe the on-disk
 // formats third parties read. If we add / rename a SessionMetadata field
-// or an event type and forget to update the doc, this test fails.
+// and forget to update the doc, this test fails.
 //
 // The check is intentionally string-grep-cheap, not a parser — we just
-// confirm every field name and event-type literal appears somewhere in
+// confirm every field name appears somewhere in
 // the doc body. False positives (a string that happens to match) are
 // acceptable; false negatives (silent doc rot) are the failure mode we
 // want to prevent.
@@ -16,7 +16,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const docsPath = path.join(__dirname, "..", "docs", "disk-layout.md");
 const sessionsPath = path.join(__dirname, "..", "src", "sessions.ts");
-const eventsPath = path.join(__dirname, "..", "src", "events.ts");
 
 function readFile(p: string): string {
   return fs.readFileSync(p, "utf-8");
@@ -41,23 +40,9 @@ function fieldsOfInterface(src: string, interfaceName: string): string[] {
   return fields;
 }
 
-/** Pull event-type string literals from `type: "..."` lines inside any
- *  interface that extends EventBase. We grep the whole file for `type: "..."`
- *  occurrences — any string literal there is an event type. Includes the
- *  `user.${string}` template; we exclude that since it's a pattern, not a
- *  concrete type, and the doc covers it as `user.*`. */
-function eventTypeLiterals(src: string): string[] {
-  const re = /type:\s*"([^"]+)"/g;
-  const out: string[] = [];
-  let m;
-  while ((m = re.exec(src)) !== null) out.push(m[1]);
-  return out;
-}
-
 describe("docs/disk-layout.md drift guard", () => {
   const doc = readFile(docsPath);
   const sessions = readFile(sessionsPath);
-  const events = readFile(eventsPath);
 
   it("every SessionMetadata field is mentioned in the docs", () => {
     const fields = fieldsOfInterface(sessions, "SessionMetadata");
@@ -68,26 +53,6 @@ describe("docs/disk-layout.md drift guard", () => {
       `SessionMetadata fields missing from docs/disk-layout.md: ${missing.join(", ")}\n` +
       `If you added or renamed a field, document it in docs/disk-layout.md and add a` +
       ` "### Storage format" line to the CHANGELOG.`,
-    ).toEqual([]);
-  });
-
-  it("every concrete event type literal is mentioned in the docs", () => {
-    const types = eventTypeLiterals(events);
-    // Sanity: we expect at least the known built-ins to be picked up.
-    expect(types.length).toBeGreaterThan(10);
-    // Strip the OSC notification source values which also match `type: "..."`
-    // accidentally — they live on `source:` not `type:`. The grep is
-    // line-loose; filter out anything that doesn't look like an event type
-    // by checking it's not one of the known notification sources.
-    const notificationSources = new Set(["osc9", "osc99", "osc777"]);
-    const eventTypes = types.filter((t) => !notificationSources.has(t));
-
-    const missing = eventTypes.filter((t) => !doc.includes(t));
-    expect(
-      missing,
-      `Event type literals missing from docs/disk-layout.md: ${missing.join(", ")}\n` +
-      `If you added or renamed an event type, document it in docs/disk-layout.md and add` +
-      ` a "### Storage format" line to the CHANGELOG.`,
     ).toEqual([]);
   });
 

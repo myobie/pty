@@ -169,18 +169,6 @@ describe("exit-time reap: sessions that clean themselves up", () => {
     expect(await waitForGone(dir, name)).toEqual([]);
   }, 20000);
 
-  it("removes the events file along with the metadata", async () => {
-    // The reap is `cleanupAll`, not just the registry entry — a session that
-    // is gone leaves no `.events.jsonl` behind to accumulate either.
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    const pid = await startDaemon(dir, name, "true");
-
-    await waitForDaemonExit(pid);
-    const files = await waitForGone(dir, name);
-    expect(files.filter((f) => f.endsWith(".events.jsonl"))).toEqual([]);
-  }, 20000);
-
   it("leaves nothing for `pty gc` to sweep afterwards", async () => {
     // The end-to-end point of the change: gc becomes a no-op for this class
     // of session because there is no longer a window in which it is listed.

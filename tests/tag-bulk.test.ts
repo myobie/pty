@@ -9,9 +9,10 @@
 //      sets k then removes it → final state is removed.
 //   2. Same-key duplicates within a single call: last positional wins
 //      for sets; --rm is idempotent.
-//   3. Bulk operations fan into ONE writeMetadata call → ONE
-//      tags_change event with full before/after snapshots.
-//   4. No-op bulk operations (effective tags unchanged) fire no event.
+//   3. Bulk operations fan into ONE writeMetadata call.
+//   4. No-op bulk operations (effective tags unchanged) don't rewrite the
+//      metadata file (detected via the inode: atomic writes rename a fresh
+//      file into place).
 //   5. Empty key (`=value`) and `--rm` at end-without-arg are rejected
 //      with a clear error.
 
@@ -94,13 +95,6 @@ function runCli(sessionDir: string, ...args: string[]) {
 
 function readMeta(sessionDir: string, name: string) {
   return JSON.parse(fs.readFileSync(path.join(sessionDir, `${name}.json`), "utf-8"));
-}
-
-function readEvents(dir: string, name: string): any[] {
-  try {
-    const content = fs.readFileSync(path.join(dir, `${name}.events.jsonl`), "utf-8");
-    return content.trimEnd().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  } catch { return []; }
 }
 
 afterEach(() => {
@@ -355,45 +349,46 @@ describe("pty tag — error surface", () => {
   }, 15000);
 });
 
-describe("pty tag — events", () => {
-  it("bulk write fires exactly one tags_change event", async () => {
+/** Inode of the metadata file. Every real write is an atomic tmp+rename, so
+ *  a changed inode means the file was rewritten. */
+function metaIno(dir: string, name: string): number {
+  return fs.statSync(path.join(dir, `${name}.json`)).ino;
+}
+
+describe("pty tag — write semantics", () => {
+  it("bulk write applies every change in one write", async () => {
     const dir = makeSessionDir();
     const name = uniqueName();
     await startDaemon(dir, name);
 
-    const before = readEvents(dir, name).filter((e) => e.type === "tags_change").length;
+    const before = metaIno(dir, name);
     runCli(dir, "tag", name, "a=1", "b=2", "c=3", "--rm", "z");
-    const after = readEvents(dir, name).filter((e) => e.type === "tags_change");
-    expect(after.length).toBe(before + 1);
-    // The single event carries the full snapshot.
-    const last = after[after.length - 1];
-    expect(last.previous).toEqual({});
-    expect(last.value).toEqual({ a: "1", b: "2", c: "3" });
+    expect(metaIno(dir, name)).not.toBe(before);
+    expect(readMeta(dir, name).tags).toEqual({ a: "1", b: "2", c: "3" });
   }, 15000);
 
-  it("no-op bulk write fires no event (setting current values + rm of nonexistent)", async () => {
+  it("no-op bulk write doesn't rewrite metadata (setting current values + rm of nonexistent)", async () => {
     const dir = makeSessionDir();
     const name = uniqueName();
     await startDaemon(dir, name, { stable: "x" });
 
-    const before = readEvents(dir, name).filter((e) => e.type === "tags_change").length;
+    const before = metaIno(dir, name);
     // Setting `stable=x` (current value) and removing `nope` (not present).
-    // Effective tags are unchanged → no event.
+    // Effective tags are unchanged → no write.
     runCli(dir, "tag", name, "stable=x", "--rm", "nope");
-    const after = readEvents(dir, name).filter((e) => e.type === "tags_change").length;
-    expect(after).toBe(before);
+    expect(metaIno(dir, name)).toBe(before);
+    expect(readMeta(dir, name).tags).toEqual({ stable: "x" });
   }, 15000);
 
-  it("partial no-op + real change still fires one event", async () => {
+  it("partial no-op + real change still writes", async () => {
     const dir = makeSessionDir();
     const name = uniqueName();
     await startDaemon(dir, name, { same: "x" });
 
-    const before = readEvents(dir, name).filter((e) => e.type === "tags_change").length;
+    const before = metaIno(dir, name);
     runCli(dir, "tag", name, "same=x", "new=y"); // same is no-op, new is a real add.
-    const after = readEvents(dir, name).filter((e) => e.type === "tags_change");
-    expect(after.length).toBe(before + 1);
-    expect(after[after.length - 1].value).toEqual({ same: "x", new: "y" });
+    expect(metaIno(dir, name)).not.toBe(before);
+    expect(readMeta(dir, name).tags).toEqual({ same: "x", new: "y" });
   }, 15000);
 
   it("set+rm same key (rm wins) is still a no-op when the key was never present", async () => {
@@ -401,12 +396,12 @@ describe("pty tag — events", () => {
     const name = uniqueName();
     await startDaemon(dir, name);
 
-    const before = readEvents(dir, name).filter((e) => e.type === "tags_change").length;
+    const before = metaIno(dir, name);
     // Set k=v, then --rm k, on a session with no `k` → effective change is
-    // zero, so no event.
+    // zero, so no write.
     runCli(dir, "tag", name, "k=v", "--rm", "k");
-    const after = readEvents(dir, name).filter((e) => e.type === "tags_change").length;
-    expect(after).toBe(before);
+    expect(metaIno(dir, name)).toBe(before);
+    expect(readMeta(dir, name).tags ?? {}).toEqual({});
   }, 15000);
 });
 

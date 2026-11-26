@@ -94,16 +94,6 @@ async function killDaemonHard(pid: number): Promise<void> {
   throw new Error(`Timeout waiting for daemon pid ${pid} to die`);
 }
 
-function readEvents(sessionDir: string, name: string): any[] {
-  const filePath = path.join(sessionDir, `${name}.events.jsonl`);
-  try {
-    const content = fs.readFileSync(filePath, "utf-8");
-    return content.trimEnd().split("\n").filter((l) => l.length > 0).map((l) => JSON.parse(l));
-  } catch {
-    return [];
-  }
-}
-
 afterEach(() => {
   for (const pid of bgPids) { try { process.kill(pid, "SIGTERM"); } catch {} }
   bgPids = [];
@@ -131,13 +121,7 @@ describe("pty gc — strategy=permanent respawn", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(`Respawned: ${name}`);
 
-    // session_respawn event was written before the respawned daemon's
-    // own session_start, so the event log contains both. Verify the
-    // respawn event regardless of whether the new `true` daemon has
-    // also already exited by the time we read.
     await new Promise((r) => setTimeout(r, 200));
-    const events = readEvents(dir, name);
-    expect(events.some((e) => e.type === "session_respawn")).toBe(true);
 
     // The new daemon has a different pid than the first one (proves a
     // real respawn happened, not just a no-op).

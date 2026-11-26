@@ -114,18 +114,7 @@ const COMMANDS: readonly CommandSpec[] = [
       { name: "paste", desc: "Wrap in bracketed-paste markers" },
     ],
   },
-  {
-    name: "events",
-    desc: "Follow event log",
-    dynamic: "sessions",
-    flags: [
-      { name: "all", desc: "Follow every session, interleaved" },
-      { name: "recent", desc: "Print recent + exit" },
-      JSON_FLAG,
-      { name: "wait", desc: "Wait for a specific event type" },
-      { name: "timeout", short: "t", desc: "Timeout (seconds) for --wait" },
-    ],
-  },
+
   {
     name: "list",
     aliases: ["ls"],
@@ -196,15 +185,7 @@ const COMMANDS: readonly CommandSpec[] = [
       { name: "yes", short: "y", desc: "Confirm --all + write" },
     ],
   },
-  {
-    name: "emit",
-    desc: "Publish a user.* event",
-    dynamic: "sessions",
-    flags: [
-      { name: "json", desc: "JSON payload" },
-      { name: "text", desc: "Text payload" },
-    ],
-  },
+
   {
     name: "rename",
     desc: "Set / show / clear displayName",

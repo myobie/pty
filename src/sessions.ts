@@ -1,13 +1,8 @@
 import * as fs from "node:fs";
-import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as net from "node:net";
 import { createHash } from "node:crypto";
-// Circular import: events.ts imports getEventsPath/ensureSessionDir from
-// this file. Cycle is safe — `appendEventSync` is only called at runtime
-// from inside functions, never at module-init time.
-import { appendEventSync } from "./events.ts";
 
 export const DEFAULT_SESSION_DIR = path.join(os.homedir(), ".local", "state", "pty");
 
@@ -115,10 +110,6 @@ export function getMetadataPath(name: string): string {
   return path.join(getSessionDir(), `${name}.json`);
 }
 
-export function getEventsPath(name: string): string {
-  return path.join(getSessionDir(), `${name}.events.jsonl`);
-}
-
 // PUBLIC FORMAT — this is the on-disk shape of `<name>.json`. Any change
 // to fields here (add / rename / remove / type change) MUST be reflected in
 // `docs/disk-layout.md` and called out under `### Storage format` in the
@@ -193,19 +184,6 @@ export function atomicWriteFileSync(target: string, content: string): void {
   }
 }
 
-/** Async twin of `atomicWriteFileSync` for code paths that are already
- *  async (EventWriter, etc). Same semantics, same guarantees. */
-export async function atomicWriteFile(target: string, content: string): Promise<void> {
-  const tmp = `${target}.tmp.${process.pid}.${randomHex(8)}`;
-  try {
-    await fsp.writeFile(tmp, content);
-    await fsp.rename(tmp, target);
-  } catch (e) {
-    try { await fsp.unlink(tmp); } catch {}
-    throw e;
-  }
-}
-
 function randomHex(bytes: number): string {
   // Small inline hex generator — keeping sessions.ts free of a `node:crypto`
   // import for this tiny helper. Not cryptographic; just needs low
@@ -221,9 +199,8 @@ export function writeMetadata(name: string, metadata: SessionMetadata): void {
 }
 
 /** Set or clear the displayName on an existing session. Atomic read-modify-write.
- *  Pass `null` to remove the alias. Throws if `name` doesn't exist. Emits a
- *  `display_name_change` event when (and only when) the value actually
- *  changed — no-op renames don't ping downstream watchers. */
+ *  Pass `null` to remove the alias. Throws if `name` doesn't exist. No-op
+ *  renames don't rewrite the metadata file. */
 export function setDisplayName(name: string, displayName: string | null): void {
   const metadata = readMetadata(name);
   if (!metadata) {
@@ -231,7 +208,7 @@ export function setDisplayName(name: string, displayName: string | null): void {
   }
   const previous = metadata.displayName ?? null;
   const next = displayName === null || displayName === "" ? null : displayName;
-  if (previous === next) return; // no-op write + no-op event
+  if (previous === next) return; // no-op write
 
   if (next === null) {
     delete metadata.displayName;
@@ -239,19 +216,11 @@ export function setDisplayName(name: string, displayName: string | null): void {
     metadata.displayName = next;
   }
   writeMetadata(name, metadata);
-  appendEventSync(name, {
-    session: name,
-    type: "display_name_change",
-    ts: new Date().toISOString(),
-    previous,
-    value: next,
-  });
 }
 
 /** Update tags on an existing session. Performs an atomic read-modify-write.
- *  Emits a `tags_change` event carrying snapshots of the full previous and
- *  new tag maps when the effective tags change. No-op updates (e.g. setting
- *  a key to the same value, removing a key that isn't there) don't emit. */
+ *  No-op updates (e.g. setting a key to the same value, removing a key that
+ *  isn't there) don't rewrite the metadata file. */
 export function updateTags(
   name: string,
   updates: Record<string, string>,
@@ -269,7 +238,7 @@ export function updateTags(
   for (const k of removals) {
     delete tags[k];
   }
-  if (tagsEqual(previous, tags)) return; // no-op write + no-op event
+  if (tagsEqual(previous, tags)) return; // no-op write
 
   if (Object.keys(tags).length > 0) {
     metadata.tags = tags;
@@ -277,13 +246,6 @@ export function updateTags(
     delete metadata.tags;
   }
   writeMetadata(name, metadata);
-  appendEventSync(name, {
-    session: name,
-    type: "tags_change",
-    ts: new Date().toISOString(),
-    previous,
-    value: tags,
-  });
 }
 
 function tagsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
@@ -400,7 +362,7 @@ export async function listSessions(): Promise<SessionInfo[]> {
 /** Tag key that exempts a session from every form of dead-session reaping:
  *  the exit-time self-reap in the daemon AND `pty gc`'s sweep of exited
  *  non-permanent sessions. Set it when you want a session's metadata,
- *  `lastLines`, and events file to survive its own death so you can inspect
+ *  and `lastLines` to survive its own death so you can inspect
  *  them afterwards. Mirrors the `keep` field in the agent spec. */
 export const KEEP_TAG = "keep";
 
@@ -580,8 +542,7 @@ function commandFingerprint(command: string, args: string[]): string {
  *         and `cleanupAll`'d. Runs first so a permanent child whose parent
  *         has died isn't immediately respawned by step 2.
  *    1.5. Abandoned-reap: live `strategy=permanent` sessions whose recorded
- *         cwd is gone from disk are SIGTERM'd + `cleanupAll`'d + get a
- *         `session_abandoned` event. When `opts.idleDays` is set OR the
+ *         cwd is gone from disk are SIGTERM'd + `cleanupAll`'d. When `opts.idleDays` is set OR the
  *         session carries a `strategy.idle-days=N` tag, sessions whose
  *         `lastAttachAt` is older than that threshold are also reaped
  *         with reason `idle`. Runs before step 2 so a session reaped for
@@ -695,19 +656,6 @@ export async function gc(
           await new Promise((r) => setTimeout(r, 25));
         }
       }
-      // Emit the abandoned event BEFORE cleanupAll — cleanupAll unlinks
-      // the events file, and appendEventSync into a nonexistent file
-      // would just create a stub with a single event and leave orphaned
-      // JSONL on disk. Ordering: event → cleanup → gone.
-      try {
-        appendEventSync(s.name, {
-          session: s.name,
-          type: "session_abandoned",
-          ts: new Date().toISOString(),
-          reason: decision.reason,
-          ...(decision.idleDays !== undefined ? { idleDays: decision.idleDays } : {}),
-        });
-      } catch {}
       cleanupAll(s.name);
     }
     abandoned.push({
@@ -781,16 +729,6 @@ export async function gc(
         // Best-effort — if we can't persist the flag now, the next tick
         // will recompute the same decision and try again.
       }
-      try {
-        appendEventSync(s.name, {
-          session: s.name,
-          type: "session_flapping",
-          ts: new Date().toISOString(),
-          counter: decision.counter,
-          limit: decision.effectiveLimit,
-          window: decision.effectiveWindow,
-        });
-      } catch {}
       flapped.push({
         name: s.name,
         counter: decision.counter,
@@ -912,7 +850,7 @@ interface FlappingDecision {
   effectiveLimit: number;
   /** Fast-fail counter after this tick's classification. Only meaningful
    *  for `respawn` (stamped on the session) and `flap-now` (the counter
-   *  that crossed the threshold, surfaced in the event payload). */
+   *  that crossed the threshold, reported in the gc result). */
   counter: number;
   /** Tag deltas to persist. Empty for `skip-flapping`. For `respawn`,
    *  carries the fresh timestamp, counter, and command hash. For
@@ -1027,8 +965,7 @@ function classifyFlapping(
  *  by `gc()` STEP-2; ignored by other callers.
  *
  *  Lazy-imports `spawn.ts` so the `sessions.ts ↔ spawn.ts` cycle doesn't
- *  bite at module-init time. After spawn, appends a `session_respawn`
- *  event to the session's event log so consumers see the restart. */
+ *  bite at module-init time. */
 async function respawnPermanent(
   name: string,
   metadata: SessionMetadata,
@@ -1078,7 +1015,7 @@ async function respawnPermanent(
     delete tags["strategy.status"];
   }
 
-  // Wipe stale socket/pid/events before respawn so spawnDaemon doesn't
+  // Wipe stale socket/pid before respawn so spawnDaemon doesn't
   // trip over leftovers from the dead daemon. Metadata is recreated by
   // spawnDaemon.
   cleanupAll(name);
@@ -1088,15 +1025,6 @@ async function respawnPermanent(
     name, command, args, displayCommand, cwd, tags,
     ...(displayName ? { displayName } : {}),
   });
-
-  // Best-effort event; respawn already succeeded if we got here.
-  try {
-    appendEventSync(name, {
-      session: name,
-      type: "session_respawn",
-      ts: new Date().toISOString(),
-    });
-  } catch {}
 }
 
 /**
@@ -1222,8 +1150,11 @@ export function cleanupAll(name: string): void {
   try {
     fs.unlinkSync(getMetadataPath(name));
   } catch {}
+  // Legacy: versions before the events system was removed wrote a
+  // `<name>.events.jsonl` next to the metadata. Unlink it if present so
+  // upgraded registries don't accumulate orphans.
   try {
-    fs.unlinkSync(getEventsPath(name));
+    fs.unlinkSync(path.join(getSessionDir(), `${name}.events.jsonl`));
   } catch {}
   releaseLock(name);
 }

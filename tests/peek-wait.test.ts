@@ -199,28 +199,3 @@ describe("pty peek --wait", () => {
     expect(result.stdout).toContain("SAVED_OUTPUT");
   }, 15000);
 });
-
-describe("pty events --wait", () => {
-  it("waits for a specific event type", async () => {
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    // bell event: \x07 — delay enough for the events follower to start watching
-    await startDaemon(dir, name, "sh", ["-c", "sleep 2; printf '\\007'; exec cat"]);
-
-    const result = runCli(dir, "events", "--wait", "bell", "-t", "10", name);
-
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("bell");
-  }, 20000);
-
-  it("times out when event never occurs", async () => {
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    await startDaemon(dir, name, "cat");
-
-    const result = runCli(dir, "events", "--wait", "bell", "-t", "1", name);
-
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Timed out");
-  }, 15000);
-});

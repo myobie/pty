@@ -11,14 +11,13 @@ For non-Node tools that want to read pty's state without paying Node startup. Th
 | file | purpose | tier |
 |---|---|---|
 | `<name>.json` | session metadata | 1 |
-| `<name>.events.jsonl` | append-only event log | 1 |
 | `<name>.sock` | daemon IPC socket (Unix) | 2 |
 | `<name>.pid` | daemon pid (decimal) | 2 |
 | `<name>.lock` | creation-race lock | 2 |
 | `theme` | last-selected TUI theme | 2 |
 | `gc.log` | stdout/stderr of `pty gc` when run by launchd/cron (only present after auto-running gc is installed) | 2 |
 | `<name>.json.tmp.<pid>.<rand>` | atomic-write tmp — readers MUST ignore | n/a |
-| `<name>.events.jsonl.tmp.<pid>.<rand>` | same | n/a |
+| `<name>.events.jsonl` | legacy event log written by older pty versions; no longer written, deleted when the session is cleaned up | n/a |
 
 **Tier 1**: we'll try not to break these; changes called out in CHANGELOG.
 **Tier 2**: pty-internal; may move freely.
@@ -54,34 +53,9 @@ Pretty-printed JSON. Source of truth: `SessionMetadata` in `src/sessions.ts`.
   - `strategy.abandon-if-cwd-gone=false` — opts a permanent session OUT of the on-by-default cwd-gone reap in `pty gc` step 1.5. Only meaningful with `strategy=permanent`.
   - `strategy.idle-days=<N>` — opts a permanent session INTO idle-reap: `pty gc` reaps it when `lastAttachAt` is older than N days. Takes precedence over the global `--idle-days` flag.
   - `parent=<name>` — `pty gc` orphan-kills this session (SIGTERM + cleanup) when the referenced session's daemon is no longer alive. Combinator with `strategy=permanent` is well-defined: orphan-kill wins.
-  - `keep=true` — exempts the session from reaping, both the daemon's exit-time self-cleanup and `pty gc`'s sweep. Its metadata, `lastLines`, and events file survive its death until an explicit `pty rm`. Any value other than `false`/`0`/`no`/`off` counts as set, so a mis-spelled value errs toward retaining. Without this tag, a non-permanent session's files are gone the moment its command finishes.
+  - `keep=true` — exempts the session from reaping, both the daemon's exit-time self-cleanup and `pty gc`'s sweep. Its metadata and `lastLines` survive its death until an explicit `pty rm`. Any value other than `false`/`0`/`no`/`off` counts as set, so a mis-spelled value errs toward retaining. Without this tag, a non-permanent session's files are gone the moment its command finishes.
 - Lifetime: a non-permanent session's files are removed by its own daemon during shutdown once the child process terminates. Files therefore outlive the process only for `keep`, `strategy=permanent`, external `pty kill`, and `vanished` sessions (SIGKILLed daemon — no cleanup code ran). Readers that poll these files after a session finishes must set `keep=true` or accept the race.
 - Concurrent writers: last-write-wins; readers never see torn files. Cross-process writers can lose updates to the read-modify-write window.
-
-## `<name>.events.jsonl` (tier 1)
-
-Append-only JSONL, one event per line. Auto-truncates from 1000 → 500 lines via atomic rewrite (the inode changes; tailing readers should re-open).
-
-Envelope: `{ session: string; type: string; ts: string; ...payload }`. Event types (source: `src/events.ts`):
-
-| type | payload |
-|---|---|
-| `bell` | — |
-| `title_change` | `value: string` |
-| `notification` | `title?, body?, source?: "osc9" \| "osc99" \| "osc777"` |
-| `focus_request` | — |
-| `cursor_visible` | — |
-| `session_start` | `tags?` |
-| `session_exit` | `exitCode, signal?` — signal death (e.g. OOM SIGKILL) surfaces as `exitCode` = 128 + `signal` (SIGKILL 9 → 137), matching shell `$?`; `signal` carries the raw number |
-| `session_exec` | `previousCommand, command` |
-| `session_respawn` | — (`pty gc` respawned a `strategy=permanent` session) |
-| `session_abandoned` | `reason: "cwd-gone" \| "idle", idleDays?` — (`pty gc` reaped a live permanent session detected as abandoned) |
-| `session_flapping` | `counter, limit, window` — (`pty gc` flipped a permanent session to `strategy.status=flapping` after N consecutive fast-fail respawns; subsequent ticks skip it) |
-| `display_name_change` | `previous: string\|null, value: string\|null` |
-| `tags_change` | `previous, value` (full snapshots) |
-| `user.<name>` | `data?, text?` — free-form, via `pty emit` |
-
-A single line ≤ `PIPE_BUF` (~4 KB) is atomic per POSIX `O_APPEND`. Built-ins are well under. Keep large `user.*` payloads out of the event stream.
 
 ## Reading from outside pty
 
@@ -89,4 +63,4 @@ A single line ≤ `PIPE_BUF` (~4 KB) is atomic per POSIX `O_APPEND`. Built-ins a
 jq -r '.tags["role"] // empty' "$PTY_ROOT/myserver.json"
 ```
 
-For live updates, tail `<name>.events.jsonl` via `inotify` / `kqueue`. Subscribe instead of polling — `tags_change` / `display_name_change` / `session_*` fire on every mutation.
+For live updates, watch the directory via `inotify` / `kqueue` (or poll). Metadata writes are atomic renames, so watch for the `<name>.json` rename rather than in-place modification.

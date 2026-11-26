@@ -10,7 +10,7 @@
 //   --all + write requires --yes.
 //   Empty match is exit 0 with "0 sessions matched."
 //   Explicit-list with an unresolvable name: fail upfront, no writes.
-//   Per-session writes are individually atomic (one tags_change event each).
+//   Per-session writes are individually atomic (one metadata write each).
 
 import { describe, it, expect, afterEach, afterAll } from "vitest";
 import * as fs from "node:fs";
@@ -93,11 +93,10 @@ function readMeta(sessionDir: string, name: string) {
   return JSON.parse(fs.readFileSync(path.join(sessionDir, `${name}.json`), "utf-8"));
 }
 
-function readEvents(dir: string, name: string): any[] {
-  try {
-    const content = fs.readFileSync(path.join(dir, `${name}.events.jsonl`), "utf-8");
-    return content.trimEnd().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  } catch { return []; }
+/** Inode of the metadata file. Every real write is an atomic tmp+rename, so
+ *  a changed inode means the file was rewritten. */
+function metaIno(dir: string, name: string): number {
+  return fs.statSync(path.join(dir, `${name}.json`)).ino;
 }
 
 afterEach(() => {
@@ -297,36 +296,36 @@ describe("pty tag-multi — write mode (explicit list)", () => {
     expect(readMeta(dir, b).tags).toEqual({ fresh: "1" });
   }, 15000);
 
-  it("each successful write fires its own tags_change event", async () => {
+  it("each successful write rewrites that session's metadata", async () => {
     const dir = makeSessionDir();
     const a = uniqueName();
     const b = uniqueName();
     await startDaemon(dir, a);
     await startDaemon(dir, b);
 
+    const beforeA = metaIno(dir, a);
+    const beforeB = metaIno(dir, b);
     runCli(dir, "tag-multi", a, b, "role=web");
-    const aEvts = readEvents(dir, a).filter((e) => e.type === "tags_change");
-    const bEvts = readEvents(dir, b).filter((e) => e.type === "tags_change");
-    expect(aEvts.length).toBe(1);
-    expect(bEvts.length).toBe(1);
-    expect(aEvts[0].value).toEqual({ role: "web" });
-    expect(bEvts[0].value).toEqual({ role: "web" });
+    expect(metaIno(dir, a)).not.toBe(beforeA);
+    expect(metaIno(dir, b)).not.toBe(beforeB);
+    expect(readMeta(dir, a).tags).toEqual({ role: "web" });
+    expect(readMeta(dir, b).tags).toEqual({ role: "web" });
   }, 15000);
 
-  it("no-op write on a session emits no event for that session, others fire normally", async () => {
+  it("no-op write on a session doesn't rewrite it, others are written normally", async () => {
     const dir = makeSessionDir();
     const a = uniqueName();
     const b = uniqueName();
     await startDaemon(dir, a, { role: "web" });   // setting role=web is a no-op for a
     await startDaemon(dir, b);                     // real change for b
 
-    const beforeA = readEvents(dir, a).filter((e) => e.type === "tags_change").length;
-    const beforeB = readEvents(dir, b).filter((e) => e.type === "tags_change").length;
+    const beforeA = metaIno(dir, a);
+    const beforeB = metaIno(dir, b);
 
     runCli(dir, "tag-multi", a, b, "role=web");
 
-    expect(readEvents(dir, a).filter((e) => e.type === "tags_change").length).toBe(beforeA);
-    expect(readEvents(dir, b).filter((e) => e.type === "tags_change").length).toBe(beforeB + 1);
+    expect(metaIno(dir, a)).toBe(beforeA);
+    expect(metaIno(dir, b)).not.toBe(beforeB);
   }, 15000);
 
   it("upfront unresolvable name: no writes happen on any session", async () => {
@@ -562,15 +561,15 @@ describe("pty tag-multi — misc", () => {
     });
   }, 20000);
 
-  it("write to an empty list (--filter-tag matches nothing) emits no events", async () => {
+  it("write to an empty list (--filter-tag matches nothing) writes nothing", async () => {
     const dir = makeSessionDir();
     const a = uniqueName();
     await startDaemon(dir, a, { role: "web" });
 
-    const before = readEvents(dir, a).length;
+    const before = metaIno(dir, a);
     runCli(dir, "tag-multi", "--filter-tag", "role=ghost", "x=1");
-    const after = readEvents(dir, a).length;
-    expect(after).toBe(before);
+    expect(metaIno(dir, a)).toBe(before);
+    expect(readMeta(dir, a).tags).toEqual({ role: "web" });
   }, 15000);
 
   it("--all read is consistent with summing per-name reads", async () => {

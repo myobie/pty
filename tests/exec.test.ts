@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
-import { readRecentEvents } from "../src/events.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const nodeBin = process.execPath;
@@ -180,27 +179,6 @@ describe("pty exec", () => {
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Usage");
-  }, 15000);
-
-  it("emits session_exec event", async () => {
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    await startDaemon(dir, name, "bash");
-
-    process.env.PTY_SESSION_DIR = dir;
-    spawnSync(nodeBin, [cliPath, "exec", "--", "echo", "swapped"], {
-      env: { ...process.env, PTY_SESSION_DIR: dir, PTY_SESSION: name },
-      encoding: "utf-8",
-      timeout: 10000,
-    });
-
-    const events = readRecentEvents(name);
-    const execEvents = events.filter((e: any) => e.type === "session_exec");
-    expect(execEvents.length).toBeGreaterThanOrEqual(1);
-    const ev = execEvents[execEvents.length - 1] as any;
-    expect(ev.session).toBe(name);
-    expect(ev.command).toBe("echo swapped");
-    expect(ev.previousCommand).toBeDefined();
   }, 15000);
 
   it("errors on nonexistent command", async () => {

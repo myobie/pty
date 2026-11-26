@@ -45,16 +45,6 @@ function readMeta(sessionDir: string, name: string): any {
   return JSON.parse(fs.readFileSync(path.join(sessionDir, `${name}.json`), "utf-8"));
 }
 
-function readEvents(sessionDir: string, name: string): any[] {
-  const filePath = path.join(sessionDir, `${name}.events.jsonl`);
-  try {
-    return fs.readFileSync(filePath, "utf-8")
-      .trimEnd().split("\n").filter((l) => l.length > 0).map((l) => JSON.parse(l));
-  } catch {
-    return [];
-  }
-}
-
 /** Write a synthetic exited-permanent metadata file. `respawnAt` seeds
  *  `strategy.last-respawn-at`, `exitedAt` seeds `metadata.exitedAt` —
  *  their delta drives the fast-fail classifier. */
@@ -91,10 +81,6 @@ function writeExitedPermanent(
     exitCode: 1,
     tags,
   }));
-  // Also write a stub events file so appendEventSync doesn't create
-  // orphaned JSONL. Some listSessions paths key off it.
-  const evPath = path.join(sessionDir, `${name}.events.jsonl`);
-  if (!fs.existsSync(evPath)) fs.writeFileSync(evPath, "");
 }
 
 function commandHash(command: string, args: string[]): string {
@@ -176,13 +162,6 @@ describe("gc fast-fail respawn cap", () => {
     const meta = readMeta(dir, name);
     expect(meta.tags["strategy.status"]).toBe("flapping");
     expect(meta.tags["strategy.consecutive-fast-fails"]).toBe("3");
-
-    const events = readEvents(dir, name);
-    const flap = events.find((e) => e.type === "session_flapping");
-    expect(flap).toBeDefined();
-    expect(flap.counter).toBe(3);
-    expect(flap.limit).toBe(3);
-    expect(flap.window).toBe(60);
   });
 
   it("already-flapping session is silently skipped on subsequent tick", () => {
@@ -200,10 +179,6 @@ describe("gc fast-fail respawn cap", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(`Skipped (flapping): ${name}`);
     expect(r.stdout).not.toContain(`Respawned: ${name}`);
-
-    // No new events beyond what was already there.
-    const events = readEvents(dir, name);
-    expect(events.filter((e) => e.type === "session_flapping").length).toBe(0);
   });
 
   it("slow-fail (past window) resets the counter to 0", () => {

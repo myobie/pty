@@ -77,7 +77,7 @@ Returns `true` for pty's internal bookkeeping keys (`ptyfile`, `ptyfile.session`
 
 ### `isKeepRequested(tags?: Record<string, string>): boolean`
 
-Returns `true` when `tags` carries the `keep` exemption — i.e. the session's metadata, `lastLines`, and events file must survive its death until an explicit `pty rm`. Any value other than `false` / `0` / `no` / `off` counts as set, so an unrecognized value errs toward retaining. The tag key itself is exported as `KEEP_TAG`.
+Returns `true` when `tags` carries the `keep` exemption — i.e. the session's metadata and `lastLines` must survive its death until an explicit `pty rm`. Any value other than `false` / `0` / `no` / `off` counts as set, so an unrecognized value errs toward retaining. The tag key itself is exported as `KEEP_TAG`.
 
 Read tags from the session's *current* metadata rather than from a spawn-time snapshot — `keep` is routinely applied to a session that is still running.
 
@@ -93,7 +93,7 @@ Remove a session's `.sock` and `.pid` files.
 
 ### `cleanupAll(name: string): void`
 
-Remove all files for a session (socket, pid, metadata, events, lock).
+Remove all files for a session (socket, pid, metadata, lock).
 
 ### Types
 
@@ -281,60 +281,6 @@ Read-only view. Writes directly to stdout.
 ### `send(options: SendOptions): void`
 
 Send data to a session. Calls `process.exit(0)` on success, `process.exit(1)` on error.
-
-## Events
-
-### `EventFollower`
-
-Follow events from one or more sessions in real-time.
-
-```typescript
-const follower = new EventFollower({
-  names: ["myserver"],           // or omit for all sessions
-  onEvent: (event) => {
-    console.log(event.type, event.ts);
-  },
-});
-follower.start();
-// later:
-follower.stop();
-```
-
-### `readRecentEvents(name: string, count?: number): EventRecord[]`
-
-Read the last N events (default 50) for a session.
-
-### `formatEvent(event: EventRecord): string`
-
-Format an event for console output with timestamp.
-
-### `EventType`
-
-```typescript
-const EventType = {
-  BELL: "bell",
-  TITLE_CHANGE: "title_change",
-  NOTIFICATION: "notification",
-  FOCUS_REQUEST: "focus_request",
-  CURSOR_VISIBLE: "cursor_visible",
-};
-```
-
-### Event types
-
-```typescript
-type EventRecord =
-  | BellEvent
-  | TitleChangeEvent
-  | NotificationEvent
-  | FocusRequestEvent
-  | CursorVisibleEvent;
-```
-
-Each extends `EventBase { session: string; type: EventType; ts: string }`.
-
-`NotificationEvent` adds `title?`, `body?`, `source?: "osc9" | "osc99" | "osc777"`.
-`TitleChangeEvent` adds `value: string`.
 
 ## Keys (also available via `@compoundingtech/pty/keys`)
 

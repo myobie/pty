@@ -343,14 +343,6 @@ describe("commands resolve a long displayName even when it would fail validateNa
     collectPid(dir, s.name);
   });
 
-  it("pty events <longDisplayName> --recent works", () => {
-    const dir = makeSessionDir();
-    runCli(dir, {}, "run", "-d", "--name", LONG_LABEL, "--", "cat");
-    const r = runCli(dir, {}, "events", "--recent", LONG_LABEL);
-    expect(r.status).toBe(0);
-    collectPid(dir, listJson(dir)[0].name);
-  });
-
   it("pty kill <longDisplayName> works", () => {
     const dir = makeSessionDir();
     runCli(dir, {}, "run", "-d", "--name", LONG_LABEL, "--", "cat");

@@ -87,15 +87,6 @@ pty stats                                 # live metrics for all sessions
 pty stats myserver                        # stats for a specific session
 pty stats --json                          # stats as JSON (includes CPU, memory, PIDs)
 
-pty events myserver                       # follow events in real-time
-pty events --all                          # follow events from all sessions
-pty events --recent myserver              # show recent events and exit
-pty events --json myserver                # output raw JSONL
-
-pty emit user.deploy.started              # emit a user event (inside a session)
-pty emit myserver user.build.finished --json '{"ok":true}'  # with JSON payload
-pty emit myserver user.note --text "checkpoint reached"     # with a text payload
-
 pty restart myserver                      # restart an exited session (must have been preserved)
 pty kill myserver                         # terminate a running session
 pty rm myserver                           # remove an exited session's metadata
@@ -129,7 +120,7 @@ network/global knob (the daemon inherits it, so setting it once configures a
 whole fleet):
 
 - **`reap` (shipped default).** The daemon removes its own registry entry —
-  metadata, events, socket, pid — as it shuts down, so a finished session does
+  metadata, socket, pid — as it shuts down, so a finished session does
   not linger in `pty ls`.
 - **`preserve` (`PTY_REAP_ON_EXIT=false`).** The finished session is kept: its
   final screen and registry entry stay listed and `pty peek`-able until
@@ -139,7 +130,7 @@ Two per-session flags override the configured default either way:
 
 | Flag | Effect |
 |---|---|
-| tag `keep=true` | Force **preserve**, and survive even a `pty gc` sweep — metadata/`lastLines`/events last until you `pty rm` it. Wins over everything, including `--ephemeral`. |
+| tag `keep=true` | Force **preserve**, and survive even a `pty gc` sweep — metadata/`lastLines` last until you `pty rm` it. Wins over everything, including `--ephemeral`. |
 | `pty run -e` (`--ephemeral`) | Force **reap**, on *any* shutdown incl. `pty kill` and `strategy=permanent`. `keep` still wins over it. |
 
 `strategy=permanent` sessions are always preserved (their supervisor reconciles
@@ -159,22 +150,9 @@ sessions — see [Auto-running gc](#auto-running-gc). Dead sessions are also
 reclaimed lazily by the 24-hour dead-session TTL on any `pty list`. `keep=true`
 and `strategy=permanent` are exempt from both.
 
-### Events
-
-Sessions automatically log terminal events — bell, title changes, desktop notifications (OSC 9/99/777), focus requests, and cursor visibility transitions — plus metadata mutations: `display_name_change` on rename, `tags_change` on tag updates, and any `user.*` events published via `pty emit`. Everything goes into per-session JSONL files.
-
-```sh
-pty events myserver              # follow events live (like tail -f)
-pty events --all                 # follow all sessions, interleaved
-pty events --recent myserver     # dump recent events and exit
-pty events --json myserver       # raw JSONL output
-```
-
-Event files auto-truncate at 1,000 lines and are cleaned up with the 24-hour dead session TTL.
-
 ### On-disk format
 
-Session metadata, events, and supporting files all live under `$PTY_ROOT` (default `~/.local/state/pty`). The full layout — file naming, JSON shape, atomic-write contract, event types, stability tiers — is documented in [docs/disk-layout.md](docs/disk-layout.md). Third parties can read these files directly to skip the Node CLI's startup cost; `git`-style command forwarding (`pty <subcommand>` resolves to a `pty-<subcommand>` binary on `$PATH`) lets you ship native fast-path readers as `pty` subcommands.
+Session metadata and supporting files all live under `$PTY_ROOT` (default `~/.local/state/pty`). The full layout — file naming, JSON shape, atomic-write contract, stability tiers — is documented in [docs/disk-layout.md](docs/disk-layout.md). Third parties can read these files directly to skip the Node CLI's startup cost; `git`-style command forwarding (`pty <subcommand>` resolves to a `pty-<subcommand>` binary on `$PATH`) lets you ship native fast-path readers as `pty` subcommands.
 
 ### Namespaces
 
@@ -197,7 +175,7 @@ pty --root /var/lib/pty-eval list           # one-off scope for this invocation
 PTY_ROOT=/var/lib/pty-eval pty list         # scope for a whole shell / process tree
 ```
 
-Distinct roots share no sockets, no metadata, no events, no gc. A launchd cron (`pty gc --print-launchd-plist`) inherits the current `$PTY_ROOT` and bakes a per-root Label (`com.compoundingtech.pty.gc.<basename>`) plus per-root log path, so N isolated registries can each install their own gc plist without collision. On the default root the Label stays `com.compoundingtech.pty.gc` — existing installs survive an upgrade unchanged.
+Distinct roots share no sockets, no metadata, no gc. A launchd cron (`pty gc --print-launchd-plist`) inherits the current `$PTY_ROOT` and bakes a per-root Label (`com.compoundingtech.pty.gc.<basename>`) plus per-root log path, so N isolated registries can each install their own gc plist without collision. On the default root the Label stays `com.compoundingtech.pty.gc` — existing installs survive an upgrade unchanged.
 
 `PTY_SESSION_DIR` (the pre-Phase-2 name for the same env var) still works and emits a one-time deprecation notice. Set `PTY_ROOT_LEGACY_SILENT=1` to suppress the notice while migrating.
 
@@ -274,7 +252,7 @@ tags = { strategy = "permanent" }
 
 Restart is stateless — every `pty gc` invocation re-derives intent from on-disk metadata. There's no in-memory restart counter, no `[failed]` state, no persisted bookkeeping. If a session's binary isn't reachable (volume not mounted, broken symlink), `pty gc` reports `Respawn failed:` and the next tick tries again.
 
-**Fast-fail cap** — a permanent session whose leaf exits within `strategy.fast-fail-window` seconds of its previous `pty gc` respawn counts as a fast fail. After `strategy.fast-fail-limit` consecutive fast fails, `pty gc` writes `strategy.status=flapping` on the session, emits a `session_flapping` event, and stops respawning it. Subsequent gc ticks print `Skipped (flapping): <name>` and take no action. Defaults: 60 s window, 3 consecutive fast fails.
+**Fast-fail cap** — a permanent session whose leaf exits within `strategy.fast-fail-window` seconds of its previous `pty gc` respawn counts as a fast fail. After `strategy.fast-fail-limit` consecutive fast fails, `pty gc` writes `strategy.status=flapping` on the session and stops respawning it. Subsequent gc ticks print `Skipped (flapping): <name>` and take no action. Defaults: 60 s window, 3 consecutive fast fails.
 
 A flagged session shows `[flapping]` (red) in `pty list` in place of `[permanent]` — the operator's expectation has changed, so the badge reflects that.
 
@@ -344,7 +322,6 @@ Like `git`, `pty` supports extensions: if you run `pty foo` and there's a `pty-f
 import {
   spawnDaemon, listSessions, getSession,
   SessionConnection, sendData, peekScreen, queryStats,
-  EventFollower, readRecentEvents,
   extractFilterTags, matchesAllTags,
 } from "@compoundingtech/pty/client";
 import { PtyServer } from "@compoundingtech/pty/server";         // native addon (node-pty)
@@ -393,16 +370,6 @@ For simpler operations:
 ```typescript
 await sendData({ name: "myserver", data: ["hello\r"] });
 const screen = await peekScreen({ name: "myserver", plain: true });
-```
-
-### Following events
-
-```typescript
-const follower = new EventFollower({
-  names: ["myserver"],
-  onEvent: (event) => console.log(event.type, event.ts),
-});
-follower.start();
 ```
 
 See **[docs/client.md](docs/client.md)** for the full API reference.

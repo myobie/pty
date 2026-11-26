@@ -18,7 +18,6 @@ const HEAVY_PTY_TESTS = [
   // pass in isolation but flake when the box is CPU-starved (many parallel PTY
   // spawns + a busy host). Same "green in isolation, red under load" class as the
   // rest of this list; serialize them so at most one runs at a time.
-  "tests/events.test.ts",
   "tests/display-name.test.ts",
   "demos/reminders/reminders-integration.test.ts",
 ];

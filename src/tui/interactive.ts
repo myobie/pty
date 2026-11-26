@@ -465,10 +465,9 @@ export interface RunInteractiveOptions {
 
 /** Auto-refresh the home list while it's visible. Closes #26.
  *
- *  Polling, not fs.watch, by design: fs.watch + EventFollower turned out
- *  to be unreliable when the TUI runs in a node-pty child process and
- *  another process writes to the watched dir (existing EventFollower
- *  tests all run in-process, so the cross-process case wasn't covered).
+ *  Polling, not fs.watch, by design: fs.watch turned out to be unreliable
+ *  when the TUI runs in a node-pty child process and another process
+ *  writes to the watched dir.
  *  A 1s poll is responsive enough for "sessions came and went" UX,
  *  costs a single readdir + per-file stat per tick, and works on every
  *  platform regardless of fd / IPC quirks.

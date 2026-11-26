@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Removed: the events system
+
+pty no longer writes per-session `<name>.events.jsonl` logs:
+
+- `pty events` and `pty emit` are gone.
+- The daemon no longer records bell / title / notification / focus / cursor
+  events or `session_start` / `session_exit`; `pty exec`, `pty rename`,
+  `pty tag`, and `pty gc` no longer append `session_exec`,
+  `display_name_change`, `tags_change`, `session_respawn`,
+  `session_abandoned`, or `session_flapping` events. The exit code (with
+  signal deaths surfaced as 128 + signal) is still recorded in `<name>.json`.
+- `EventFollower`, `readRecentEvents`, `formatEvent`, `emitUserEvent`,
+  `appendEvent`, `EventType`, and the event record types are no longer
+  exported from `@compoundingtech/pty/client`.
+
+### Storage format
+
+- `<name>.events.jsonl` is no longer written. A leftover file from an older
+  version is deleted when its session is cleaned up.
+
 ### Removed: remote / pty-relay support
 
 Remote access is moving to a separate tool (fabric), so pty no longer ships its

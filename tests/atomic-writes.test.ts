@@ -1,12 +1,10 @@
 // Concurrent writer corruption regression. Originally reported against
 // `pty tag` — two calls racing on the same `<name>.json.tmp` path could
 // leave a corrupted JSON file behind. Same bug class lived in the
-// supervisor state save, the `pty supervisor reset` path, and the
-// event-log truncation path (which rewrote in place, so readers could
-// see a half-written file mid-truncation).
+// supervisor state save and the `pty supervisor reset` path.
 //
 // These tests spawn N child processes that race on the same session and
-// assert the persisted file is ALWAYS valid JSON / valid JSONL. Last-
+// assert the persisted file is ALWAYS valid JSON. Last-
 // write-wins is acceptable per the fix's stated contract; corruption
 // is not.
 
@@ -17,10 +15,9 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import {
-  atomicWriteFileSync, atomicWriteFile,
+  atomicWriteFileSync,
   updateTags, readMetadata,
 } from "../src/sessions.ts";
-import { appendEventSync, readRecentEvents } from "../src/events.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const nodeBin = process.execPath;
@@ -88,7 +85,7 @@ afterEach(() => {
   sessionDirs = [];
 });
 
-describe("atomicWriteFileSync / atomicWriteFile helpers", () => {
+describe("atomicWriteFileSync helper", () => {
   it("produces a file readable by a concurrent reader throughout a rewrite cycle", async () => {
     const dir = makeSessionDir();
     const target = path.join(dir, "test.json");
@@ -122,39 +119,6 @@ describe("atomicWriteFileSync / atomicWriteFile helpers", () => {
 
     await Promise.all([writer, reader]);
     expect(writerErrors).toEqual([]);
-    expect(readerErrors).toEqual([]);
-  }, 15000);
-
-  it("async twin produces the same guarantee under Promise.all writers", async () => {
-    const dir = makeSessionDir();
-    const target = path.join(dir, "test-async.json");
-    await atomicWriteFile(target, JSON.stringify({ version: 0 }));
-
-    let writerDone = false;
-    const readerErrors: string[] = [];
-
-    const writer = (async () => {
-      for (let i = 0; i < 50; i++) {
-        await Promise.all(
-          Array.from({ length: 4 }, (_, k) =>
-            atomicWriteFile(target, JSON.stringify({ batch: i, writer: k })),
-          ),
-        );
-      }
-      writerDone = true;
-    })();
-
-    const reader = (async () => {
-      while (!writerDone) {
-        try {
-          const content = fs.readFileSync(target, "utf-8");
-          JSON.parse(content);
-        } catch (e: any) { readerErrors.push(e.message); }
-        await new Promise((r) => setImmediate(r));
-      }
-    })();
-
-    await Promise.all([writer, reader]);
     expect(readerErrors).toEqual([]);
   }, 15000);
 
@@ -199,75 +163,6 @@ describe("concurrent pty tag via multiple CLI processes", () => {
     expect(leftover).toEqual([]);
   }, 30000);
 
-});
-
-describe("event log truncation vs concurrent reader", () => {
-  it("reader never sees a half-written file during truncation", async () => {
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    process.env.PTY_SESSION_DIR = dir;
-
-    // Prime the log well past MAX_LINES so truncation is guaranteed to run.
-    // emitUserEvent uses validateUserEventType; we go straight to
-    // appendEventSync via a minimal UserEvent to skip that path.
-    for (let i = 0; i < 1200; i++) {
-      appendEventSync(name, {
-        session: name,
-        type: `user.prime` as const,
-        ts: new Date().toISOString(),
-        data: { i },
-      } as any);
-    }
-
-    // Reader loop: hammer the events file while a second writer loop keeps
-    // triggering truncation. Reader must ALWAYS see valid JSONL.
-    let writerDone = false;
-    const readerErrors: string[] = [];
-
-    const writer = (async () => {
-      for (let i = 0; i < 500; i++) {
-        appendEventSync(name, {
-          session: name,
-          type: `user.more` as const,
-          ts: new Date().toISOString(),
-          data: { i },
-        } as any);
-        if (i % 25 === 0) await new Promise((r) => setImmediate(r));
-      }
-      writerDone = true;
-    })();
-
-    const reader = (async () => {
-      while (!writerDone) {
-        try {
-          const events = readRecentEvents(name);
-          // readRecentEvents drops malformed lines silently, but if the file
-          // was half-written we'd see a truncated final line missing its
-          // newline or a line that doesn't JSON.parse. Verify every
-          // returned event has a `type` field (the weakest postcondition).
-          for (const e of events) {
-            if (typeof e.type !== "string") {
-              readerErrors.push("event without .type");
-              break;
-            }
-          }
-        } catch (e: any) {
-          readerErrors.push(e.message);
-        }
-        await new Promise((r) => setImmediate(r));
-      }
-    })();
-
-    await Promise.all([writer, reader]);
-    expect(readerErrors).toEqual([]);
-
-    // Final file must also be valid.
-    const content = fs.readFileSync(path.join(dir, `${name}.events.jsonl`), "utf-8");
-    const finalLines = content.trimEnd().split("\n").filter(Boolean);
-    for (const l of finalLines) {
-      expect(() => JSON.parse(l)).not.toThrow();
-    }
-  }, 30000);
 });
 
 describe("concurrent updateTags from separate processes", () => {
