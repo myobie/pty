@@ -171,7 +171,6 @@ describe("session tags", () => {
       ptyfile: "/some/path/pty.toml",
       "ptyfile.session": "s",
       "ptyfile.tags": "role",
-      strategy: "permanent",
     });
 
     const output = runCli(dir, "list");
@@ -179,9 +178,6 @@ describe("session tags", () => {
     expect(output).not.toContain("#ptyfile=");
     expect(output).not.toContain("#ptyfile.session=");
     expect(output).not.toContain("#ptyfile.tags=");
-    expect(output).not.toContain("#strategy=");
-    // strategy still surfaces via the [permanent] marker
-    expect(output).toContain("[permanent]");
   }, 15000);
 
   it("pty list --tags includes internal bookkeeping tags", async () => {
@@ -190,13 +186,11 @@ describe("session tags", () => {
     await startDaemon(dir, name, "cat", [], {
       role: "web",
       ptyfile: "/some/path/pty.toml",
-      strategy: "permanent",
     });
 
     const output = runCli(dir, "list", "--tags");
     expect(output).toContain("#role=web");
     expect(output).toContain("#ptyfile=");
-    expect(output).toContain("#strategy=permanent");
   }, 15000);
 
   it("pty list hides `:` tool-owned tags by default, shows them with --tags", async () => {
@@ -278,38 +272,6 @@ describe("session tags", () => {
     const pidFile = path.join(dir, `${name}.pid`);
     const pid = parseInt(fs.readFileSync(pidFile, "utf-8").trim(), 10);
     try { process.kill(pid, "SIGTERM"); } catch {}
-  }, 15000);
-
-  it("tags survive restart via CLI", async () => {
-    const dir = makeSessionDir();
-    const name = uniqueName();
-
-    // Create a session with tags that exits immediately. `keep=true` exempts
-    // it from the daemon's exit-time self-reap so there is something to restart.
-    await startDaemon(dir, name, "true", [], { owner: "forge", env: "prod", keep: "true" });
-    await new Promise((r) => setTimeout(r, 1000)); // wait for exit + metadata
-
-    // Verify tags are on the exited session
-    const metaBefore = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf-8"));
-    expect(metaBefore.tags).toEqual({ owner: "forge", env: "prod", keep: "true" });
-    expect(metaBefore.exitCode).toBe(0);
-
-    // Restart via CLI
-    const result = spawnSync(nodeBin, [cliPath, "restart", "-y", name], {
-      env: { ...process.env, PTY_SESSION_DIR: dir },
-      encoding: "utf-8",
-      timeout: 10000,
-    });
-    // restart attaches, so it will exit with non-zero since there's no TTY
-    // but the session should be created
-
-    // Wait for the restarted session to write metadata
-    await new Promise((r) => setTimeout(r, 500));
-
-    const metaAfter = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf-8"));
-    expect(metaAfter.tags).toEqual({ owner: "forge", env: "prod", keep: "true" });
-    // createdAt should differ from the original session (it was recreated)
-    expect(metaAfter.createdAt).not.toBe(metaBefore.createdAt);
   }, 15000);
 
   it("tags preserved when run -a recreates exited session", async () => {

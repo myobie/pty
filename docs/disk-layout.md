@@ -15,7 +15,6 @@ For non-Node tools that want to read pty's state without paying Node startup. Th
 | `<name>.pid` | daemon pid (decimal) | 2 |
 | `<name>.lock` | creation-race lock | 2 |
 | `theme` | last-selected TUI theme | 2 |
-| `gc.log` | stdout/stderr of `pty gc` when run by launchd/cron (only present after auto-running gc is installed) | 2 |
 | `<name>.json.tmp.<pid>.<rand>` | atomic-write tmp — readers MUST ignore | n/a |
 | `<name>.events.jsonl` | legacy event log written by older pty versions; no longer written, deleted when the session is cleaned up | n/a |
 
@@ -42,19 +41,14 @@ Pretty-printed JSON. Source of truth: `SessionMetadata` in `src/sessions.ts`.
   lastLines?: string[];       // snapshotted at exit
   tags?: { [k: string]: string };
   displayName?: string;
-  lastAttachAt?: string;      // ISO 8601 — set by the daemon on every non-readonly ATTACH
 }
 ```
 
 - Status (`running` / `exited` / `vanished`) is *derived* from socket + pid, not stored.
-- Reserved tag keys (`ptyfile*`, `strategy`, anything starting with `:`) are pty/tool-internal; hidden from `pty list` unless `--tags`.
-- User-facing tags that drive pty behavior but are visible by default:
-  - `strategy=permanent` — `pty gc` respawns the session when its daemon exits (the historic supervisor's role; now stateless and run on a cron).
-  - `strategy.abandon-if-cwd-gone=false` — opts a permanent session OUT of the on-by-default cwd-gone reap in `pty gc` step 1.5. Only meaningful with `strategy=permanent`.
-  - `strategy.idle-days=<N>` — opts a permanent session INTO idle-reap: `pty gc` reaps it when `lastAttachAt` is older than N days. Takes precedence over the global `--idle-days` flag.
-  - `parent=<name>` — `pty gc` orphan-kills this session (SIGTERM + cleanup) when the referenced session's daemon is no longer alive. Combinator with `strategy=permanent` is well-defined: orphan-kill wins.
-  - `keep=true` — exempts the session from reaping, both the daemon's exit-time self-cleanup and `pty gc`'s sweep. Its metadata and `lastLines` survive its death until an explicit `pty rm`. Any value other than `false`/`0`/`no`/`off` counts as set, so a mis-spelled value errs toward retaining. Without this tag, a non-permanent session's files are gone the moment its command finishes.
-- Lifetime: a non-permanent session's files are removed by its own daemon during shutdown once the child process terminates. Files therefore outlive the process only for `keep`, `strategy=permanent`, external `pty kill`, and `vanished` sessions (SIGKILLed daemon — no cleanup code ran). Readers that poll these files after a session finishes must set `keep=true` or accept the race.
+- Reserved tag keys (`ptyfile*`, anything starting with `:`) are pty/tool-internal; hidden from `pty list` unless `--tags`.
+- User-facing tag that drives pty behavior but is visible by default:
+  - `keep=true` — exempts the session from the daemon's exit-time self-cleanup. Its metadata and `lastLines` survive its death until an explicit `pty rm` (or the 24h dead-session auto-clean). Any value other than `false`/`0`/`no`/`off` counts as set, so a mis-spelled value errs toward retaining.
+- Lifetime: by default (`PTY_REAP_ON_EXIT` unset) a session's files are removed by its own daemon during shutdown once the child process terminates. Files therefore outlive the process only for `keep`, `PTY_REAP_ON_EXIT=false`, external `pty kill`, and `vanished` sessions (SIGKILLed daemon — no cleanup code ran). Readers that poll these files after a session finishes must set `keep=true` or accept the race.
 - Concurrent writers: last-write-wins; readers never see torn files. Cross-process writers can lose updates to the read-modify-write window.
 
 ## Reading from outside pty

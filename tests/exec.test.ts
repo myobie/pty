@@ -142,7 +142,7 @@ describe("pty exec", () => {
   it("preserves existing tags when updating metadata", async () => {
     const dir = makeSessionDir();
     const name = uniqueName();
-    await startDaemon(dir, name, "bash", [], { role: "dev", strategy: "permanent" });
+    await startDaemon(dir, name, "bash", [], { role: "dev", env: "staging" });
 
     spawnSync(nodeBin, [cliPath, "exec", "--", "echo", "tagged"], {
       env: { ...process.env, PTY_SESSION_DIR: dir, PTY_SESSION: name },
@@ -153,7 +153,7 @@ describe("pty exec", () => {
     const meta = readMeta(dir, name);
     expect(meta.displayCommand).toBe("echo tagged");
     expect(meta.tags.role).toBe("dev");
-    expect(meta.tags.strategy).toBe("permanent");
+    expect(meta.tags.env).toBe("staging");
   }, 15000);
 
   it("propagates exit code from the exec'd command", async () => {

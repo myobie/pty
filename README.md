@@ -52,9 +52,9 @@ pty run --id api --name "My API" -- node server.js # pin both id and display lab
 pty run --no-display-name -- bash                  # random id, no friendly label
 pty run -d -- node server.js                       # start in the background
 pty run -a -- node server.js                       # create or attach if already running
-pty run -e -- npm test                             # ephemeral: reap even on `pty kill` / permanent
+pty run -e -- npm test                             # ephemeral: reap on any shutdown, even `pty kill`
 pty run --tag owner=forge -- node srv.js           # tag a session with metadata
-pty run --tag keep=true -- npm test                # keep it even past a gc sweep, until you rm it
+pty run --tag keep=true -- npm test                # keep it after it exits, until you rm it
 pty run --cwd /path -- node server.js              # run in a specific directory
 
 pty rename my-label                       # inside a session: add/change its displayName
@@ -63,12 +63,11 @@ pty rename --show <ref>                   # show current displayName
 pty rename --clear [ref]                  # remove displayName
 
 pty list                                  # show active sessions (tags shown by default)
-pty list --tags                           # include internal bookkeeping tags (ptyfile*, strategy, etc.)
+pty list --tags                           # include internal bookkeeping tags (ptyfile*, etc.)
 pty list --json                           # show as JSON
 pty list --filter-tag role=web            # show only sessions with matching tag (repeatable)
 
 pty attach myserver                       # reconnect to a session
-pty attach -r myserver                    # reconnect, auto-restart if exited
 pty exec -- codex                         # replace this session's process (inside a session)
 pty peek myserver                         # print current screen and exit
 pty peek --plain myserver                 # print as plain text (no ANSI)
@@ -87,12 +86,8 @@ pty stats                                 # live metrics for all sessions
 pty stats myserver                        # stats for a specific session
 pty stats --json                          # stats as JSON (includes CPU, memory, PIDs)
 
-pty restart myserver                      # restart an exited session (must have been preserved)
 pty kill myserver                         # terminate a running session
 pty rm myserver                           # remove an exited session's metadata
-pty gc                                    # reconcile: kill orphan children, respawn permanents, sweep vanished
-pty gc --dry-run                          # preview what gc would do without changing anything
-pty gc --print-launchd-plist > ~/Library/LaunchAgents/com.compoundingtech.pty.gc.plist   # install macOS auto-gc
 pty tag myserver role=web env=prod        # set one or more tags on a session
 pty tag myserver --rm role --rm env       # remove one or more tags
 pty tag-multi --filter-tag role=web env=prod    # bulk write across matching sessions
@@ -114,8 +109,7 @@ Use `pty run -d` to explicitly create a background session from inside another s
 
 ### Session lifecycle and cleanup
 
-What happens to a **non-`strategy=permanent`** session when its command finishes
-is **configurable**, via the `PTY_REAP_ON_EXIT` environment variable — a
+What happens to a session when its command finishes is **configurable**, via the `PTY_REAP_ON_EXIT` environment variable — a
 network/global knob (the daemon inherits it, so setting it once configures a
 whole fleet):
 
@@ -123,32 +117,30 @@ whole fleet):
   metadata, socket, pid — as it shuts down, so a finished session does
   not linger in `pty ls`.
 - **`preserve` (`PTY_REAP_ON_EXIT=false`).** The finished session is kept: its
-  final screen and registry entry stay listed and `pty peek`-able until
-  `pty gc`'s sweep reclaims it — so a crash you want to inspect is still there.
+  final screen and registry entry stay listed and `pty peek`-able until you
+  `pty rm` it — so a crash you want to inspect is still there.
 
 Two per-session flags override the configured default either way:
 
 | Flag | Effect |
 |---|---|
-| tag `keep=true` | Force **preserve**, and survive even a `pty gc` sweep — metadata/`lastLines` last until you `pty rm` it. Wins over everything, including `--ephemeral`. |
-| `pty run -e` (`--ephemeral`) | Force **reap**, on *any* shutdown incl. `pty kill` and `strategy=permanent`. `keep` still wins over it. |
+| tag `keep=true` | Force **preserve** — metadata/`lastLines` last until you `pty rm` it. Wins over everything, including `--ephemeral`. |
+| `pty run -e` (`--ephemeral`) | Force **reap**, on *any* shutdown incl. `pty kill`. `keep` still wins over it. |
 
-`strategy=permanent` sessions are always preserved (their supervisor reconciles
-against the dead metadata to respawn them). `pty kill` also preserves — it is
-stop-and-keep, deliberately distinct from `pty rm`.
+`pty kill` also preserves — it is stop-and-keep, deliberately distinct from
+`pty rm`.
 
 ```sh
 pty run -d -- npm test                          # shipped default: reaped when it finishes
-PTY_REAP_ON_EXIT=false pty run -d -- npm test   # preserved: peekable until gc sweeps it
-pty run -d --tag keep=true -- npm test          # force-keep, even past a gc sweep, until you rm it
+PTY_REAP_ON_EXIT=false pty run -d -- npm test   # preserved: peekable until you rm it
+pty run -d --tag keep=true -- npm test          # force-keep, until you rm it
 pty run -d -e -- npm test                       # ephemeral: reaps on any shutdown, leaves no trace
 pty rm mybuild                                  # explicit removal beats keep
 ```
 
-`pty gc`'s sweep reclaims preserved-and-finished (and `vanished`) non-permanent
-sessions — see [Auto-running gc](#auto-running-gc). Dead sessions are also
-reclaimed lazily by the 24-hour dead-session TTL on any `pty list`. `keep=true`
-and `strategy=permanent` are exempt from both.
+A `vanished` session (its daemon was SIGKILLed, so no cleanup code ran) stays
+listed until you `pty rm` it. Dead sessions are also reclaimed lazily by the
+24-hour dead-session TTL on any `pty list`.
 
 ### On-disk format
 
@@ -156,7 +148,7 @@ Session metadata and supporting files all live under `$PTY_ROOT` (default `~/.lo
 
 ### Namespaces
 
-`pty` is single-registry by default — every `list`, `gc`, `kill`, `tag`, and `attach` operates on the same directory tree. Two tools sharing a machine can compose two levels of isolation on top of that: **filter by tag** (soft: everyone still sees each other but scoped views are cheap) and **switch registry** (hard: the underlying state directory is different, sessions are invisible across).
+`pty` is single-registry by default — every `list`, `kill`, `tag`, and `attach` operates on the same directory tree. Two tools sharing a machine can compose two levels of isolation on top of that: **filter by tag** (soft: everyone still sees each other but scoped views are cheap) and **switch registry** (hard: the underlying state directory is different, sessions are invisible across).
 
 **Soft isolation via tags** — any tool can stamp a namespace tag at spawn and filter on it:
 
@@ -175,11 +167,11 @@ pty --root /var/lib/pty-eval list           # one-off scope for this invocation
 PTY_ROOT=/var/lib/pty-eval pty list         # scope for a whole shell / process tree
 ```
 
-Distinct roots share no sockets, no metadata, no gc. A launchd cron (`pty gc --print-launchd-plist`) inherits the current `$PTY_ROOT` and bakes a per-root Label (`com.compoundingtech.pty.gc.<basename>`) plus per-root log path, so N isolated registries can each install their own gc plist without collision. On the default root the Label stays `com.compoundingtech.pty.gc` — existing installs survive an upgrade unchanged.
+Distinct roots share no sockets and no metadata.
 
 `PTY_SESSION_DIR` (the pre-Phase-2 name for the same env var) still works and emits a one-time deprecation notice. Set `PTY_ROOT_LEGACY_SILENT=1` to suppress the notice while migrating.
 
-**`PTY_ROOT` is the isolation mechanism — use it, not `PTY_SESSION_DIR`.** When both are set, `PTY_ROOT` (canonical) wins and the deprecated `PTY_SESSION_DIR` is ignored — with a one-time warning so the masking is visible. So a scratch/test harness running inside an environment that already exports `PTY_ROOT` (e.g. a supervised session tree) must set `PTY_ROOT` to isolate; setting only `PTY_SESSION_DIR` would be silently overridden by the ambient `PTY_ROOT` and its sessions would land in the ambient registry.
+**`PTY_ROOT` is the isolation mechanism — use it, not `PTY_SESSION_DIR`.** When both are set, `PTY_ROOT` (canonical) wins and the deprecated `PTY_SESSION_DIR` is ignored — with a one-time warning so the masking is visible. So a scratch/test harness running inside an environment that already exports `PTY_ROOT` (e.g. a parent tool's session tree) must set `PTY_ROOT` to isolate; setting only `PTY_SESSION_DIR` would be silently overridden by the ambient `PTY_ROOT` and its sessions would land in the ambient registry.
 
 ### Project Files
 
@@ -213,7 +205,7 @@ cwd = "packages/web"             # working directory (default: the manifest's di
 
 `id` is validated like a `pty run --id` value (charset, sock-path length, uniqueness); omitted → pty generates a short random id at spawn time. `display_name` is permissive (≤ 500 chars, any printable text); omitted → defaults to `<prefix>-<sessionKey>` (or just `<sessionKey>` if no prefix). The two fields decouple the human label from the kernel-constrained filename — long prefixes that would have blown past `sockaddr_un.sun_path` (~104 bytes) now work because the actual sock filename is just the short id.
 
-`cwd` sets the session's working directory. An absolute path is used as-is; a relative path resolves against the manifest's directory. Omitted → the session runs in the manifest's directory (the default). This decouples where a session runs from where its `pty.toml` lives — so a manifest kept in a subdirectory (e.g. `.convoy/pty.toml`, to keep a repo root pristine) can still run its sessions in the repo root with `cwd = ".."`. The declared `cwd` is honored on the initial `pty up` and preserved across `strategy=permanent` respawns.
+`cwd` sets the session's working directory. An absolute path is used as-is; a relative path resolves against the manifest's directory. Omitted → the session runs in the manifest's directory (the default). This decouples where a session runs from where its `pty.toml` lives — so a manifest kept in a subdirectory (e.g. `.convoy/pty.toml`, to keep a repo root pristine) can still run its sessions in the repo root with `cwd = ".."`.
 
 Sessions can also declare per-session environment variables:
 
@@ -226,93 +218,9 @@ PORT = "8080"
 LOG_LEVEL = "debug"
 ```
 
-The values are exported into the session's shell before the command runs — `pty up` wraps every toml-managed session in `/bin/sh -c` so the `export K='V'; …` prefix is honored. They take effect on the next `pty up` after the session has stopped — restarting a still-running session via `pty restart` reuses the existing spawn args, so `pty kill <name>` followed by `pty up` is the way to pick up a changed env block on an already-running session.
+The values are exported into the session's shell before the command runs — `pty up` wraps every toml-managed session in `/bin/sh -c` so the `export K='V'; …` prefix is honored. They take effect on the next `pty up` after the session has stopped — `pty up` leaves an already-running session alone, so `pty down <name>` followed by `pty up` is the way to pick up a changed command or env block.
 
-### Permanent sessions
-
-Tag a session with `strategy=permanent` and `pty gc` will respawn it whenever its daemon exits or vanishes:
-
-```sh
-pty tag myserver strategy=permanent
-
-# After myserver exits — manually or by crash — the next `pty gc` run
-# brings it back. No backoff, no retry budget; the cron interval below
-# is the rate limit. Sessions managed by pty.toml re-read the toml on
-# respawn so command/env edits take effect immediately.
-pty gc
-```
-
-From `pty.toml`:
-
-```toml
-[sessions.serve]
-command = "bin/serve"
-tags = { strategy = "permanent" }
-```
-
-Restart is stateless — every `pty gc` invocation re-derives intent from on-disk metadata. There's no in-memory restart counter, no `[failed]` state, no persisted bookkeeping. If a session's binary isn't reachable (volume not mounted, broken symlink), `pty gc` reports `Respawn failed:` and the next tick tries again.
-
-**Fast-fail cap** — a permanent session whose leaf exits within `strategy.fast-fail-window` seconds of its previous `pty gc` respawn counts as a fast fail. After `strategy.fast-fail-limit` consecutive fast fails, `pty gc` writes `strategy.status=flapping` on the session and stops respawning it. Subsequent gc ticks print `Skipped (flapping): <name>` and take no action. Defaults: 60 s window, 3 consecutive fast fails.
-
-A flagged session shows `[flapping]` (red) in `pty list` in place of `[permanent]` — the operator's expectation has changed, so the badge reflects that.
-
-Reset a flagged session with one of:
-
-- `pty restart <name>` or `pty up` — the manual respawn drops all fast-fail bookkeeping (`strategy.status`, `strategy.consecutive-fast-fails`, `strategy.last-respawn-at`, `strategy.command-hash`), treating restart as an operator "please try again" signal.
-- `pty tag <name> --rm strategy.status` — surgical reset that clears only the mark, leaving the counter intact for observability.
-- Edit the session's `pty.toml` command — the classifier notices the SHA-256 fingerprint change and auto-resets the counter and mark on the next gc tick.
-
-Per-session overrides tune the cap without editing gc's globals:
-
-```sh
-pty tag myserver strategy.fast-fail-window=120  # allow 2min of runtime before "fast"
-pty tag myserver strategy.fast-fail-limit=5     # tolerate 5 fast fails before flapping
-```
-
-CLI globals mirror the per-session tags (`--fast-fail-window=N`, `--fast-fail-limit=N`); the per-session tag wins when both are set.
-
-### Parent-child sessions
-
-Tag a session with `parent=<name>` and `pty gc` will SIGTERM it (and clean up its metadata) when the referenced parent's daemon is no longer alive — useful for sidecar workers that shouldn't outlive their primary:
-
-```sh
-pty run -d --name webserver -- bin/serve
-pty run -d --name webserver-tail --tag parent=webserver -- tail -f log/web.log
-# If `webserver` dies, the next `pty gc` SIGTERMs `webserver-tail`.
-```
-
-What triggers the kill: the parent's metadata file is gone OR the parent's pid file is gone OR the parent's process isn't alive. What doesn't: the parent's exit code, the parent's `exitedAt` timestamp. Combinator with `strategy=permanent` is well-defined — orphan-kill wins (the child is removed, not respawned).
-
-Cycles (A→B, B→A) resolve deterministically by name-sorted iteration: whichever name sorts first dies first on the tick where both parents are gone; the loser dies the same tick because its parent (the just-killed winner) is also dead. No cycle detection needed.
-
-### Auto-running gc
-
-`pty gc` is a one-shot reconciliation pass. The intended deployment is to run it on a short interval so permanent sessions come back quickly and orphans get cleaned promptly. The CLI ships an install helper for macOS:
-
-Whether finished sessions need the sweep depends on [`PTY_REAP_ON_EXIT`](#session-lifecycle-and-cleanup): under the shipped `reap` default they self-clean at exit, so the sweep's finished-session duty is mostly `vanished` sessions (daemon killed outright, so it never ran its own cleanup) plus anything left listed by `preserve` mode. Those are also reclaimed lazily by the 24-hour dead-session TTL on any `pty list`. So the interval primarily buys you respawn latency for permanents and orphan-kill promptness — and, in `preserve` mode, `pty ls` hygiene. `keep=true` and `strategy=permanent` sessions are exempt.
-
-```sh
-pty gc --print-launchd-plist > ~/Library/LaunchAgents/com.compoundingtech.pty.gc.plist
-launchctl load ~/Library/LaunchAgents/com.compoundingtech.pty.gc.plist
-```
-
-Default interval is 30 seconds; tune with `pty gc --print-launchd-plist --interval=15` etc. Output goes to `~/.local/state/pty/gc.log`.
-
-> **Upgrading from an older `@myobie/pty` install?** The gc-plist Label changed from `com.myobie.pty.gc` to `com.compoundingtech.pty.gc`. Unload the old service once so it doesn't linger orphaned: `launchctl unload ~/Library/LaunchAgents/com.myobie.pty.gc.plist && rm ~/Library/LaunchAgents/com.myobie.pty.gc.plist`, then install the new one above.
-
-Statelessness is the whole point of running it on a cron rather than as a long-lived daemon. At boot, if the volume containing the `pty` binary isn't mounted yet, the invocation fails — the next tick tries again. The historic long-running supervisor would burn through its 5-retry budget in the first 10 seconds of boot and never come back; this design just shrugs and reconciles on the next tick.
-
-For other systems:
-
-- Linux + cron: `* * * * * pty gc >> ~/.local/state/pty/gc.log 2>&1` (one-minute resolution; tune to taste).
-- Linux + systemd-timer: `OnUnitActiveSec=30s` on a `pty.gc.service` that `ExecStart=pty gc`.
-- runit: a `run` script that loops `pty gc` with a `sleep 30` between iterations.
-
-The macOS `pty gc --print-launchd-plist` helper is the only one bundled today; the others are one-liners and easy enough to write yourself. File an issue if you'd like a built-in install command for systemd/runit.
-
-### Plugins
-
-Like `git`, `pty` supports extensions: if you run `pty foo` and there's a `pty-foo` executable in your `$PATH`, pty will run it with the remaining arguments. This lets you build your own subcommands without modifying pty.
+`pty up` / `pty down` are the declarative form of `pty run -d` / `pty kill`: `up` starts every declared session that isn't already running (and syncs toml tags onto running ones); `down` stops them. There is no supervision — a session that exits is not restarted until you run `pty up` again.
 
 ## Client API
 

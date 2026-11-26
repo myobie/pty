@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as readline from "node:readline/promises";
 import { spawnSync, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { attach, peek, send, queryStats, resolveSeqDelayMs, type StatsResult } from "./client.ts";
@@ -10,8 +9,6 @@ import { parseSeqValue } from "./keys.ts";
 import {
   listSessions,
   getSession,
-  gc,
-  pruneOrphanLayoutTags,
   isGone,
   cleanupAll,
   cleanupSocket,
@@ -27,7 +24,6 @@ import {
   writeMetadata,
   atomicWriteFileSync,
   getSessionDir,
-  DEFAULT_SESSION_DIR,
   type SessionInfo,
   type SessionMetadata,
 } from "./sessions.ts";
@@ -83,8 +79,8 @@ Flags:
   --no-display-name    Skip the auto cwd+command label — just the id
   -d, --detach         Create in the background; don't attach
   -a, --attach         Create, OR attach if a session with the same id already exists
-  -e, --ephemeral      Force self-removal at exit even for strategy=permanent
-                       (non-permanent sessions already self-remove by default)
+  -e, --ephemeral      Force self-removal at exit (sessions already self-remove
+                       by default unless PTY_REAP_ON_EXIT=0)
   --tag key=value      Tag the session (repeatable)
   --tag keep=true      Exempt from reaping: keep metadata/logs after exit
   --cwd <path>         Working directory for the command
@@ -95,17 +91,15 @@ Examples:
   pty run -- node server.js
   pty run -d --name "API" --tag role=web -- node server.js`,
 
-  attach: `Usage: pty attach [-r] [--force] <ref>
+  attach: `Usage: pty attach [--force] <ref>
 
 Reconnect to a session (alias: pty a). Detach again with Ctrl+\\.
 
 Flags:
-  -r, --auto-restart   Auto-restart the session if it has exited
   --force              Attach even from inside another pty session (nested)
 
 Examples:
-  pty attach myserver
-  pty attach -r myserver`,
+  pty attach myserver`,
 
   exec: `Usage: pty exec -- <command> [args...]
 
@@ -155,7 +149,7 @@ List sessions (alias: pty ls). User tags show by default.
 
 Flags:
   --json               Emit JSON
-  --tags               Include internal bookkeeping tags (ptyfile*, strategy.*)
+  --tags               Include internal bookkeeping tags (ptyfile*)
   --filter-tag k=v     Only sessions with the tag (repeatable, ALL must match)
   --status <state>     Filter by status: running | exited | vanished
   --older-than <dur>   Only sessions older than a duration (e.g. 30m, 2h, 3d)
@@ -178,22 +172,9 @@ Examples:
   pty stats
   pty stats --json myserver`,
 
-  restart: `Usage: pty restart [-y] [--force] <ref>
-
-SIGTERM the session's daemon and respawn it from stored metadata (command, cwd,
-tags, displayName). Prompts first if it's still running.
-
-Flags:
-  -y, --yes            Skip the "kill and restart?" prompt
-  --force              Attach after restart even from inside another pty session
-
-Examples:
-  pty restart myserver
-  pty restart -y myserver`,
-
   kill: `Usage: pty kill <ref>
 
-SIGTERM a running session's daemon. Metadata is kept — restart or \`pty rm\` it later.
+SIGTERM a running session's daemon. Metadata is kept — \`pty rm\` it later.
 
 Examples:
   pty kill myserver`,
@@ -205,28 +186,6 @@ Won't remove a running session — kill it first.
 
 Examples:
   pty rm myserver`,
-
-  gc: `Usage: pty gc [-n] [--idle-days N] [--fast-fail-window=N] [--fast-fail-limit=N]
-       pty gc --print-launchd-plist [--interval=N]
-
-One reconciliation pass: sweep exited/vanished, orphan-kill \`parent=<name>\` children,
-reap abandoned permanents, respawn \`strategy=permanent\` sessions.
-
-Non-permanent sessions remove themselves as they exit, so the sweep is a backstop:
-it mainly catches \`vanished\` sessions, whose daemon was killed outright and so
-never ran its own cleanup. Sessions tagged \`keep\` are never swept.
-
-Flags:
-  -n, --dry-run           Preview without changing anything
-  --idle-days N           Also reap permanents with no attach in N days
-  --fast-fail-window=N    Fast-fail window seconds (default 60; per-session tag wins)
-  --fast-fail-limit=N     Consecutive fast fails before flapping (default 3; per-session tag wins)
-  --print-launchd-plist   Print a macOS launchd plist that runs 'pty gc' on an interval
-  --interval=N            Plist StartInterval seconds (default 30)
-
-Examples:
-  pty gc --dry-run
-  pty gc --print-launchd-plist > ~/Library/LaunchAgents/com.compoundingtech.pty.gc.plist`,
 
   tag: `Usage: pty tag <ref>                           Show tags
        pty tag <ref> key=value [key=value...]   Set tags
@@ -329,7 +288,6 @@ Create sessions:
 Attach & interact:
   pty attach <ref>                        Attach to an existing session (alias: pty a)
   pty attach --force <ref>                Attach even from inside another pty session (nested)
-  pty attach -r <ref>                     Attach, auto-restart if the session is exited
   pty exec -- <command> [args...]         Replace the current session's process (inside a session)
   pty send <ref> "text"                   Send raw text (no implicit newline)
   pty send <ref> --seq "text" --seq key:return   Send an ordered sequence of chunks / key events
@@ -348,7 +306,7 @@ Observe:
   pty stats --json                        Emit stats as JSON (one snapshot)
   pty list                                List sessions (text; alias: pty ls)
   pty list --json                         List sessions as JSON
-  pty list --tags                         Include internal bookkeeping tags (ptyfile*, strategy.*)
+  pty list --tags                         Include internal bookkeeping tags (ptyfile*)
   pty list --filter-tag key=value         Filter to sessions with the tag (repeatable, ALL must match)
 
 Modify:
@@ -365,21 +323,8 @@ Modify:
                                           --all + write requires --yes
 
 Lifecycle:
-  pty restart <ref>                       SIGTERM + respawn using stored metadata (prompts if running)
-  pty restart -y <ref>                    Same, no prompt
   pty kill <ref>                          SIGTERM a running session's daemon
   pty rm <ref>                            Remove an exited session's metadata (alias: pty remove)
-  pty gc                                  Reconciliation pass: orphan-kill, abandoned-reap,
-                                          permanent-respawn, exited-sweep
-  pty gc --dry-run                        Preview without changing anything (alias: -n)
-  pty gc --idle-days N                    Also reap permanents with no attach in N days
-  pty gc --fast-fail-window=N             Fast-fail window (seconds) for the respawn cap
-                                          (default 60; per-session strategy.fast-fail-window wins)
-  pty gc --fast-fail-limit=N              Consecutive fast fails before a permanent is flagged
-                                          flapping (default 3; per-session tag wins)
-  pty gc --print-launchd-plist [--interval=N]
-                                          Print a launchd plist that runs 'pty gc' every N seconds
-                                          (default 30); Label + logPath derived from PTY_ROOT
 
 Multi (pty.toml):
   pty up                                  Start every session in ./pty.toml
@@ -423,7 +368,7 @@ async function resolveRef(ref: string): Promise<string> {
 }
 
 /** Refuse a command that would start a nested client inside an existing
- *  pty session. Several commands (attach, restart-then-attach, the
+ *  pty session. Several commands (attach, the
  *  interactive picker, run -a when the target is running) silently created
  *  a client-inside-a-client, routing detach keybindings to the outer
  *  client and tangling the user up. `--force` opts back into the old
@@ -665,8 +610,8 @@ async function main(): Promise<void> {
       //   * -d/--detach — create a background session and return.
       //   * --force     — create a nested session and attach to it. This is the
       //                   documented `--force` contract ("Create even from
-      //                   inside another pty session") and mirrors attach's /
-      //                   restart's --force symmetry. Nested clients tangle
+      //                   inside another pty session") and mirrors attach's
+      //                   --force. Nested clients tangle
       //                   detach keys, so it's opt-in, but when explicitly
       //                   asked for we honor it instead of silently running
       //                   in-place.
@@ -775,13 +720,11 @@ async function main(): Promise<void> {
 
     case "attach":
     case "a": {
-      let autoRestart = false;
       let force = false;
       let attachName: string | null = null;
       for (let ai = 1; ai < args.length; ai++) {
         const a = args[ai];
-        if (a === "--auto-restart" || a === "-r") autoRestart = true;
-        else if (a === "--force") force = true;
+        if (a === "--force") force = true;
         else if (!attachName) attachName = a;
         else {
           console.error(`pty attach: unexpected argument "${a}"`);
@@ -789,7 +732,7 @@ async function main(): Promise<void> {
         }
       }
       if (!attachName) {
-        console.error("Usage: pty attach [-r|--auto-restart] [--force] <name>");
+        console.error("Usage: pty attach [--force] <name>");
         process.exit(1);
       }
       // Nesting guard runs BEFORE name validation / ref resolution. A nested
@@ -804,7 +747,7 @@ async function main(): Promise<void> {
           "  Pass --force to attach anyway (nested clients are usually a mistake).",
       });
       const resolvedAttachName = await resolveRef(attachName);
-      await cmdAttach(resolvedAttachName, autoRestart, force);
+      await cmdAttach(resolvedAttachName);
       break;
     }
 
@@ -1003,32 +946,6 @@ async function main(): Promise<void> {
       break;
     }
 
-    case "restart": {
-      // -y / --yes: skip the "kill and restart?" prompt when already running
-      // --force: also skip the nesting guard (restart + attach even when
-      //          already inside a pty session — nested client, caveat emptor)
-      let yes = false;
-      let force = false;
-      let restartName: string | null = null;
-      for (let ai = 1; ai < args.length; ai++) {
-        const a = args[ai];
-        if (a === "-y" || a === "--yes") yes = true;
-        else if (a === "--force") force = true;
-        else if (!restartName) restartName = a;
-        else {
-          console.error(`pty restart: unexpected argument "${a}"`);
-          process.exit(1);
-        }
-      }
-      if (!restartName) {
-        console.error("Usage: pty restart [-y] [--force] <name>");
-        process.exit(1);
-      }
-      const resolvedRestartName = await resolveRef(restartName);
-      await cmdRestart(resolvedRestartName, yes, force);
-      break;
-    }
-
     case "kill": {
       if (args.length < 2) {
         console.error("Usage: pty kill <name>");
@@ -1036,50 +953,6 @@ async function main(): Promise<void> {
       }
       const resolvedKillName = await resolveRef(args[1]);
       await cmdKill(resolvedKillName);
-      break;
-    }
-
-    case "gc": {
-      const gcArgs = args.slice(1);
-      const dryRun = gcArgs.some((a) => a === "--dry-run" || a === "-n");
-      const printPlist = gcArgs.includes("--print-launchd-plist");
-      let interval = 30;
-      let idleDays: number | undefined;
-      let fastFailWindowSec: number | undefined;
-      let fastFailLimit: number | undefined;
-      const parsePositive = (flag: string, raw: string): number => {
-        const v = parseInt(raw, 10);
-        if (!Number.isFinite(v) || v <= 0) {
-          console.error(`pty gc: ${flag} expects a positive integer (got "${raw}")`);
-          process.exit(1);
-        }
-        return v;
-      };
-      for (let i = 0; i < gcArgs.length; i++) {
-        const a = gcArgs[i];
-        if (a === "--interval" && i + 1 < gcArgs.length) {
-          interval = parsePositive("--interval", gcArgs[++i]);
-        } else if (a.startsWith("--interval=")) {
-          interval = parsePositive("--interval", a.slice("--interval=".length));
-        } else if (a === "--idle-days" && i + 1 < gcArgs.length) {
-          idleDays = parsePositive("--idle-days", gcArgs[++i]);
-        } else if (a.startsWith("--idle-days=")) {
-          idleDays = parsePositive("--idle-days", a.slice("--idle-days=".length));
-        } else if (a === "--fast-fail-window" && i + 1 < gcArgs.length) {
-          fastFailWindowSec = parsePositive("--fast-fail-window", gcArgs[++i]);
-        } else if (a.startsWith("--fast-fail-window=")) {
-          fastFailWindowSec = parsePositive("--fast-fail-window", a.slice("--fast-fail-window=".length));
-        } else if (a === "--fast-fail-limit" && i + 1 < gcArgs.length) {
-          fastFailLimit = parsePositive("--fast-fail-limit", gcArgs[++i]);
-        } else if (a.startsWith("--fast-fail-limit=")) {
-          fastFailLimit = parsePositive("--fast-fail-limit", a.slice("--fast-fail-limit=".length));
-        }
-      }
-      if (printPlist) {
-        printLaunchdPlist(interval);
-        break;
-      }
-      await cmdGc(dryRun, idleDays, fastFailWindowSec, fastFailLimit);
       break;
     }
 
@@ -1344,16 +1217,9 @@ async function cmdRun(
   doAttach(name);
 }
 
-async function cmdAttach(
-  name: string,
-  autoRestart = false,
-  _force = false,
-): Promise<void> {
-  // Nesting guard runs in the dispatcher (before name resolution) so the
-  // user gets the nesting hint even for typo'd refs. cmdAttach itself is
-  // only reached once that check has passed; _force is retained in the
-  // signature for clarity and potential future use.
-  void _force;
+async function cmdAttach(name: string): Promise<void> {
+  // The nesting guard runs in the dispatcher (before name resolution) so the
+  // user gets the nesting hint even for typo'd refs.
   const session = await getSession(name);
 
   if (!session) {
@@ -1366,55 +1232,21 @@ async function cmdAttach(
     return;
   }
 
-  // Dead session — show last lines and offer to restart
-  await handleDeadSession(session, autoRestart);
-}
-
-async function handleDeadSession(
-  session: SessionInfo,
-  autoRestart = false,
-): Promise<void> {
+  // Dead session — show what it left behind and how to clean up.
   const meta = session.metadata;
-  if (!meta) {
-    console.error(`Session "${session.name}" exited (no metadata available).`);
-    cleanupAll(session.name);
-    process.exit(1);
-  }
-
-  // Show last lines
-  if (meta.lastLines && meta.lastLines.length > 0) {
+  if (meta?.lastLines && meta.lastLines.length > 0) {
     console.log("");
     for (const line of meta.lastLines) {
       console.log(`  ${line}`);
     }
     console.log("");
   }
-
-  console.log(
-    `Session "${session.name}" exited with code ${meta.exitCode ?? "unknown"}.`
+  console.error(
+    `Session "${name}" is not running (${session.status}${meta?.exitCode != null ? `, exit code ${meta.exitCode}` : ""}).`
   );
-
-  const cmd = [meta.displayCommand, ...(meta.args ?? [])].join(" ");
-  console.log(`Command was: ${cmd}`);
-  console.log("");
-
-  if (!autoRestart) {
-    const answer = await ask("Restart? [Y/n] ");
-    if (answer.toLowerCase() === "n") {
-      process.exit(0);
-    }
-  }
-
-  // Restart. Preserve displayName (and tags) so the respawned session keeps its
-  // name instead of falling back to the raw id.
-  cleanupAll(session.name);
-  await spawnDaemon({
-    name: session.name, command: meta.command, args: meta.args, displayCommand: meta.displayCommand, cwd: meta.cwd, tags: meta.tags,
-    ...(meta.displayName ? { displayName: meta.displayName } : {}),
-    scrubEnv: RESTART_SCRUBBED_ENV,
-  });
-  console.log(`Session "${session.name}" restarted.`);
-  doAttach(session.name);
+  if (meta) console.error(`Command was: ${meta.displayCommand}`);
+  console.error(`Remove it with "pty rm ${name}".`);
+  process.exit(1);
 }
 
 function doAttach(name: string): void {
@@ -1691,10 +1523,9 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
   const vanished = sessions.filter((s) => s.status === "vanished");
 
   // Render tags as hashtags. When `showAll` is false, hide reserved keys
-  // (pty-internal bookkeeping like `ptyfile*`/`strategy`, plus any key
-  // starting with `:` which is the tool-owned-tag convention — e.g.,
-  // pty-layout's `:l<pid>-<rand>` view membership markers). `--tags`
-  // (showAll=true) shows everything.
+  // (pty-internal bookkeeping like `ptyfile*`, plus any key starting with
+  // `:` which is the tool-owned-tag convention). `--tags` (showAll=true)
+  // shows everything.
   const renderTags = (tags: Record<string, string> | undefined, showAll: boolean): string => {
     if (!tags) return "";
     const entries = Object.entries(tags).filter(([k]) => showAll || !isReservedTagKey(k));
@@ -1722,9 +1553,8 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
         ? shortPath(session.metadata.cwd)
         : "";
       const tagStr = renderTags(session.metadata?.tags, showTags);
-      const marker = strategyMarker(session.metadata?.tags);
       const label = renderLabel(session, "\x1b[1;36m");
-      console.log(`  ${label}${marker}${tagStr} (pid: ${session.pid}) — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
+      console.log(`  ${label}${tagStr} (pid: ${session.pid}) — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
     }
   }
 
@@ -1740,9 +1570,8 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
         ? meta.displayCommand
         : "";
       const tagStr = renderTags(meta?.tags, showTags);
-      const marker = strategyMarker(meta?.tags);
       const label = renderLabel(session, "\x1b[1m");
-      console.log(`  ${label}${marker}${tagStr} (exited with code ${code}, ${ago}) — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
+      console.log(`  ${label}${tagStr} (exited with code ${code}, ${ago}) — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
     }
   }
 
@@ -1751,7 +1580,7 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
     // Dim-yellow header because vanished is a warning state — daemon was
     // killed (SIGKILL / OOM / crash) without writing an exit record, so we
     // can't say *why* it's gone, only that the socket stopped responding.
-    // `pty gc` cleans these up alongside normal exits.
+    // `pty rm` removes them (and they're auto-cleaned after 24h).
     console.log("\x1b[33mVanished sessions (no exit record — killed or crashed):\x1b[0m");
     for (const session of vanished) {
       const meta = session.metadata;
@@ -1759,9 +1588,8 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
       const cwd = meta?.cwd ? shortPath(meta.cwd) : "";
       const cmd = meta ? meta.displayCommand : "";
       const tagStr = renderTags(meta?.tags, showTags);
-      const marker = strategyMarker(meta?.tags);
       const label = renderLabel(session, "\x1b[1;33m");
-      console.log(`  \u26a0 ${label}${marker}${tagStr} (vanished, started ${ago}) — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
+      console.log(`  \u26a0 ${label}${tagStr} (vanished, started ${ago}) — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
     }
   }
 }
@@ -1949,15 +1777,6 @@ async function cmdKill(name: string): Promise<void> {
     process.exit(1);
   }
 
-  // Strip the `strategy` tag so `pty gc` doesn't respawn the session on
-  // its next tick. The `supervisor.status` tag is no longer a thing.
-  const wasPermanent = session.metadata?.tags?.strategy === "permanent";
-  if (wasPermanent) {
-    try {
-      updateTags(name, {}, ["strategy"]);
-    } catch {}
-  }
-
   try {
     process.kill(session.pid, "SIGTERM");
   } catch {
@@ -1975,11 +1794,6 @@ async function cmdKill(name: string): Promise<void> {
   await waitForProcessExit(session.pid, 3000);
   cleanupSocket(name);
   console.log(`Session "${name}" killed.`);
-
-  if (wasPermanent && session.metadata?.tags?.ptyfile) {
-    console.error(`Note: this session is managed by ${session.metadata.tags.ptyfile}`);
-    console.error("The strategy tag will be restored on the next 'pty up'.");
-  }
 }
 
 function renameUsage(): void {
@@ -2126,185 +1940,6 @@ async function cmdRm(name: string): Promise<void> {
 
   cleanupAll(name);
   console.log(`Session "${name}" removed.`);
-}
-
-async function cmdGc(
-  dryRun: boolean,
-  idleDays?: number,
-  fastFailWindowSec?: number,
-  fastFailLimit?: number,
-): Promise<void> {
-  const result = await gc({ dryRun, idleDays, fastFailWindowSec, fastFailLimit });
-  const prunedTags = await pruneOrphanLayoutTags({ dryRun });
-
-  const killedVerb = dryRun ? "Would kill orphan child" : "Killed orphan child";
-  const abandonVerb = dryRun ? "Would abandon" : "Abandoned";
-  const respawnVerb = dryRun ? "Would respawn" : "Respawned";
-  const flapVerb = dryRun ? "Would flap" : "Flapping";
-  const removeVerb = dryRun ? "Would remove" : "Removed";
-  const prunedVerb = dryRun ? "Would prune" : "Pruned";
-
-  for (const k of result.killedOrphanChildren) {
-    console.log(`${killedVerb}: ${k.name} (parent ${k.parent} ${k.reason})`);
-  }
-  for (const a of result.abandoned) {
-    const detail = a.reason === "idle" && a.idleDays !== undefined
-      ? `idle ${a.idleDays}d`
-      : a.reason;
-    console.log(`${abandonVerb}: ${a.name} (${detail})`);
-  }
-  for (const r of result.respawned) {
-    const note = r.ptyfileReread ? " (pty.toml re-read)" : "";
-    console.log(`${respawnVerb}: ${r.name}${note}`);
-  }
-  for (const f of result.respawnFailed) {
-    console.log(`Respawn failed: ${f.name} — ${f.error}`);
-  }
-  for (const fl of result.flapped) {
-    console.log(
-      `${flapVerb}: ${fl.name} (${fl.counter} fast-fails in ${fl.window}s, limit ${fl.limit})`,
-    );
-  }
-  for (const name of result.flappingSkipped) {
-    console.log(
-      `Skipped (flapping): ${name} — remove strategy.status tag to retry`,
-    );
-  }
-  for (const name of result.removed) {
-    console.log(`${removeVerb}: ${name}`);
-  }
-  // Deliberately NOT counted as an action below: a kept session is a
-  // no-op. It is printed anyway so "why is this dead session still
-  // listed?" has a visible answer instead of looking like a gc bug.
-  for (const name of result.kept) {
-    console.log(`Kept (keep tag): ${name} — remove the keep tag to reap it`);
-  }
-  for (const { name, removedKeys } of prunedTags) {
-    console.log(
-      `${prunedVerb} orphan tags on ${name}: ${removedKeys.map((k) => `#${k}`).join(" ")}`,
-    );
-  }
-
-  const totalTags = prunedTags.reduce((sum, r) => sum + r.removedKeys.length, 0);
-  const totalActions =
-    result.killedOrphanChildren.length +
-    result.abandoned.length +
-    result.respawned.length +
-    result.respawnFailed.length +
-    result.flapped.length +
-    result.flappingSkipped.length +
-    result.removed.length +
-    totalTags;
-
-  if (totalActions === 0) {
-    console.log(dryRun ? "Nothing would be cleaned up." : "Nothing to clean up.");
-    return;
-  }
-
-  const parts: string[] = [];
-  if (result.killedOrphanChildren.length > 0) {
-    parts.push(`${result.killedOrphanChildren.length} orphan child${result.killedOrphanChildren.length === 1 ? "" : "ren"}`);
-  }
-  if (result.abandoned.length > 0) {
-    parts.push(`${result.abandoned.length} abandoned`);
-  }
-  if (result.respawned.length > 0) {
-    parts.push(`${result.respawned.length} respawn${result.respawned.length === 1 ? "" : "s"}`);
-  }
-  if (result.respawnFailed.length > 0) {
-    parts.push(`${result.respawnFailed.length} respawn failure${result.respawnFailed.length === 1 ? "" : "s"}`);
-  }
-  if (result.flapped.length > 0) {
-    parts.push(`${result.flapped.length} flapping`);
-  }
-  if (result.flappingSkipped.length > 0) {
-    parts.push(`${result.flappingSkipped.length} skipped-flapping`);
-  }
-  if (result.removed.length > 0) {
-    parts.push(`${result.removed.length} stale session${result.removed.length === 1 ? "" : "s"}`);
-  }
-  if (totalTags > 0) {
-    parts.push(`${totalTags} orphan tag${totalTags === 1 ? "" : "s"}`);
-  }
-  console.log(
-    dryRun
-      ? `Would clean up ${parts.join(", ")}. (Dry run — no changes made.)`
-      : `Cleaned up ${parts.join(", ")}.`,
-  );
-}
-
-/** Print a minimal launchd plist that runs `pty gc` every `interval`
- *  seconds. Pure stdout — the caller redirects to
- *  `~/Library/LaunchAgents/com.compoundingtech.pty.gc.plist` and `launchctl load`s
- *  it themselves. No FDA dance, no bundled binary; just node + the gc
- *  command, inheriting PATH and PTY_SESSION_DIR. If the SSD where node
- *  lives isn't mounted at boot, the invocation fails — the next tick
- *  tries again. That's the whole point. */
-/** Launchd `Label` values are reverse-DNS strings; the docs require
- *  each service to have a unique label. When emitting per-network gc
- *  plists we suffix the label with the root's basename so N networks
- *  install N distinct services. Non-URL-safe characters (spaces,
- *  slashes, etc.) collapse to a single hyphen so a pathological root
- *  name can't produce a plist launchd rejects. */
-function labelBasenameFromRoot(sessionDir: string): string {
-  return path
-    .basename(sessionDir)
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function printLaunchdPlist(interval: number): void {
-  const sessionDir = getSessionDir();
-  const isDefault = sessionDir === DEFAULT_SESSION_DIR;
-  // Default root keeps the pre-Phase-2 label untouched so existing
-  // installs (`launchctl load ... com.compoundingtech.pty.gc.plist`) survive
-  // an upgrade. Non-default roots get a suffixed label so two networks
-  // can each install their own plist without a `Label` collision.
-  const suffix = isDefault ? "" : `.${labelBasenameFromRoot(sessionDir)}`;
-  const label = `com.compoundingtech.pty.gc${suffix}`;
-  // Per-root log so a network's gc noise stays inside its own registry.
-  const logPath = path.join(sessionDir, "gc.log");
-  const ptyBin = process.argv[1];
-  const envPath = process.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin";
-  const escape = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-  // We point ProgramArguments at node + the resolved CLI script so the
-  // plist doesn't depend on the `pty` shim staying on PATH at launchd's
-  // (minimal) shell. EnvironmentVariables still carries PATH so the
-  // spawned children (and any `which` inside pty itself) find the user's
-  // tools. PTY_ROOT (canonical) pins the target registry.
-  const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${escape(label)}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${escape(process.execPath)}</string>
-    <string>${escape(ptyBin)}</string>
-    <string>gc</string>
-  </array>
-  <key>StartInterval</key>
-  <integer>${interval}</integer>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>${escape(logPath)}</string>
-  <key>StandardErrorPath</key>
-  <string>${escape(logPath)}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>${escape(envPath)}</string>
-    <key>PTY_ROOT</key>
-    <string>${escape(sessionDir)}</string>
-  </dict>
-</dict>
-</plist>
-`;
-  process.stdout.write(plist);
 }
 
 // --- tag-multi: read/write tags across multiple sessions in one call ---
@@ -2623,20 +2258,6 @@ async function cmdUp(dir: string | undefined, names: string[]): Promise<void> {
       const newKeySet = new Set(userTomlKeys);
       const removals = prevTomlKeys.filter((k) => !newKeySet.has(k));
 
-      // Manual `pty up` is an operator "reset" signal, same shape as
-      // `pty restart` in cmdRestart above. Drop any `pty gc` flapping
-      // bookkeeping the session may have accumulated so a re-`pty up`
-      // gives the session a clean slate. These keys are gc-owned, never
-      // toml-declared, so they aren't in `prevTomlKeys`.
-      for (const k of [
-        "strategy.status",
-        "strategy.consecutive-fast-fails",
-        "strategy.last-respawn-at",
-        "strategy.command-hash",
-      ]) {
-        if (currentTags[k] !== undefined && !removals.includes(k)) removals.push(k);
-      }
-
       const label = bound.metadata?.displayName ?? bound.name;
       if (Object.keys(updates).length > 0 || removals.length > 0) {
         try {
@@ -2758,19 +2379,10 @@ async function cmdDown(dir: string | undefined, names: string[]): Promise<void> 
 
     const label = existingSession.metadata?.displayName ?? existingSession.name;
 
-    // Strip the `strategy` tag so `pty gc` doesn't respawn the session
-    // on its next tick. The `supervisor.status` tag is no longer a thing.
-    const wasPermanent = existingSession.metadata?.tags?.strategy === "permanent";
-    if (wasPermanent) {
-      try {
-        updateTags(existingSession.name, {}, ["strategy"]);
-      } catch {}
-    }
-
     if (existingSession.status === "running" && existingSession.pid) {
       try {
         process.kill(existingSession.pid, "SIGTERM");
-        console.log(`  ○ ${label} (stopped${wasPermanent ? ", removed from supervision" : ""})`);
+        console.log(`  ○ ${label} (stopped)`);
         stopped++;
       } catch {
         console.error(`  ✗ ${label}: failed to stop`);
@@ -2788,114 +2400,6 @@ async function cmdDown(dir: string | undefined, names: string[]): Promise<void> 
   } else {
     console.log(`Stopped ${stopped} session${stopped === 1 ? "" : "s"}.`);
   }
-
-  // Warn if any stopped sessions are toml-managed
-  const anyTomlManaged = sessions.some((sess) => findByTags(sess.shortName)?.metadata?.tags?.ptyfile);
-  if (anyTomlManaged && stopped > 0) {
-    console.error("\nNote: strategy tags will be restored on the next 'pty up'.");
-  }
-}
-
-/** Detect a session that should NOT be blindly `pty restart`ed: a stateful
- *  interactive agent. Two signals — a `role=agent` tag, or a `claude --resume`
- *  in the stored command. Returns a short human reason, or null. */
-function statefulAgentReason(meta: SessionMetadata): string | null {
-  if (meta.tags?.role === "agent") return "role=agent tag";
-  const argv = [meta.command, ...(meta.args ?? []), meta.displayCommand].filter(Boolean).join(" ");
-  if (/(^|\s|\/)claude(\s|$)/.test(argv) && /(^|\s)--resume(\s|=|$)/.test(argv)) {
-    return "claude --resume command";
-  }
-  return null;
-}
-
-/** Bus-identity env vars stripped from an operator-initiated restart's re-exec.
- *  `pty restart` (and the dead-session "Restart? [Y/n]" path) re-run a stored
- *  command under the RESTARTER's shell env. If that shell belongs to a different
- *  convoy agent, its ST_AGENT/ST_ROOT leak into the re-exec'd session and it
- *  comes back under the wrong bus identity — the cos-restart incident, where
- *  restarting cos from smalltalk's shell brought cos back as smalltalk-claude
- *  (exit 129). Scrubbing them means a restarted session never inherits the
- *  restarter's identity; the blessed way to restart an agent with a correct
- *  identity is its supervisor (convoy). Fresh `pty run` is unaffected — a
- *  convoy-launched create legitimately inherits its own identity. */
-const RESTART_SCRUBBED_ENV = ["ST_AGENT", "ST_ROOT"];
-
-async function cmdRestart(
-  name: string,
-  yes = false,
-  forceNested = false,
-): Promise<void> {
-  const session = await getSession(name);
-
-  if (!session) {
-    console.error(`Session "${name}" not found.`);
-    process.exit(1);
-  }
-
-  const meta = session.metadata;
-  if (!meta) {
-    console.error(`Session "${name}" has no metadata — cannot restart.`);
-    cleanupAll(name);
-    process.exit(1);
-  }
-
-  // Guardrail: `pty restart` blindly re-runs the stored argv — fine for a
-  // stateless daemon, a footgun for a stateful interactive agent. Restarting a
-  // `claude --resume` agent kills its in-progress work AND can wedge the resume
-  // (the re-exec races the old pts teardown; claude freezes on its exit screen
-  // and the daemon orphans). Refuse for agent-shaped sessions unless --force —
-  // the right way to cycle an agent is through its supervisor (e.g. convoy).
-  const agentReason = statefulAgentReason(meta);
-  if (agentReason && !forceNested) {
-    console.error(`Session "${name}" looks like a stateful agent (${agentReason}).`);
-    console.error(
-      "`pty restart` kills its in-progress work and can wedge a `claude --resume`. " +
-      "Cycle it through its supervisor (e.g. `convoy up`) instead — or pass --force to restart anyway."
-    );
-    process.exit(1);
-  }
-
-  if (session.status === "running" && session.pid) {
-    if (!yes) {
-      const answer = await ask(`Session "${name}" is running. Kill and restart? [Y/n] `);
-      if (answer.toLowerCase() === "n") {
-        process.exit(0);
-      }
-    }
-    try {
-      process.kill(session.pid, "SIGTERM");
-    } catch {}
-    cleanupSocket(name);
-    // Wait briefly for the process to exit
-    await new Promise((r) => setTimeout(r, 200));
-  }
-
-  cleanupAll(name);
-  // Manual restart is an operator "please try again" signal — drop any
-  // `strategy.status=flapping` mark and its bookkeeping so the fresh
-  // spawn isn't skipped by `pty gc` on the next tick. Auto-reset on
-  // command edit already clears these; this handles the operator-
-  // intervenes-without-edit case that gc otherwise can't infer.
-  const restartTags = clearFlappingBookkeeping(meta.tags);
-  // Preserve the human-friendly displayName across the respawn — without it the
-  // restarted session reads as its raw id (e.g. claude-203827) instead of its
-  // name, which breaks naming + the TUI peek. Tags are carried above.
-  await spawnDaemon({
-    name, command: meta.command, args: meta.args, displayCommand: meta.displayCommand, cwd: meta.cwd, tags: restartTags,
-    ...(meta.displayName ? { displayName: meta.displayName } : {}),
-    scrubEnv: RESTART_SCRUBBED_ENV,
-  });
-  console.log(`Session "${name}" restarted.`);
-
-  // Nesting guard: restart itself is fine, but attaching would nest a client
-  // inside the current session. Print a note and bail unless --force.
-  const nested = process.env.PTY_SESSION;
-  if (nested && !forceNested) {
-    console.log(`  (not attached: already inside pty session "${nested}". Pass --force to attach anyway.)`);
-    return;
-  }
-
-  doAttach(name);
 }
 
 async function cmdTest(args: string[]): Promise<void> {
@@ -2912,51 +2416,6 @@ async function cmdTest(args: string[]): Promise<void> {
     env: process.env,
   });
   process.exit(result.status ?? 1);
-}
-
-function ask(prompt: string): Promise<string> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-  return rl.question(prompt).then((answer) => {
-    rl.close();
-    return answer;
-  });
-}
-
-/** Strip `pty gc`'s flapping bookkeeping from a tag map before a manual
- *  restart / respawn. `strategy.status`, `strategy.consecutive-fast-fails`,
- *  `strategy.last-respawn-at`, and `strategy.command-hash` are all
- *  gc-owned — they exist to track auto-respawn state, and an operator
- *  action ("please try again") is a signal to reset them. Returns
- *  `undefined` when the input is missing/empty so downstream defaults
- *  (spawnDaemon skips the `tags` field entirely) apply. */
-function clearFlappingBookkeeping(
-  tags: Record<string, string> | undefined,
-): Record<string, string> | undefined {
-  if (!tags || Object.keys(tags).length === 0) return tags;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(tags)) {
-    if (k === "strategy.status") continue;
-    if (k === "strategy.consecutive-fast-fails") continue;
-    if (k === "strategy.last-respawn-at") continue;
-    if (k === "strategy.command-hash") continue;
-    out[k] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function strategyMarker(tags?: Record<string, string>): string {
-  if (!tags) return "";
-  // Flapping supersedes permanent visually because it's what changed the
-  // operator's expectation ("gc stopped respawning this on purpose").
-  // Rendered red so it stands out from the yellow [permanent].
-  if (tags["strategy.status"] === "flapping") {
-    return " \x1b[31m[flapping]\x1b[0m";
-  }
-  if (tags.strategy === "permanent") return " \x1b[33m[permanent]\x1b[0m";
-  return "";
 }
 
 function shortPath(p: string): string {

@@ -23,11 +23,9 @@ _pty() {
     'list:List sessions'
     'ls:Alias for list'
     'stats:Live CPU / memory / PIDs'
-    'restart:SIGTERM + respawn'
     'kill:SIGTERM a running session'
     'rm:Remove exited metadata'
     'remove:Alias for rm'
-    'gc:Reconciliation pass'
     'tag:Read / write tags on one session'
     'tag-multi:Bulk tag ops across sessions'
     'rename:Set / show / clear displayName'
@@ -64,7 +62,6 @@ _pty() {
           ;;
         attach|a)
           _arguments \
-            '(r --auto-restart){r,--auto-restart}[Auto-restart if the session is exited]' \
             '--force[Attach even from inside another pty]' \
             '1:session:_pty_sessions'
           ;;
@@ -104,12 +101,6 @@ _pty() {
             '--all[Include every session]' \
             '1:session:_pty_sessions'
           ;;
-        restart)
-          _arguments \
-            '(y --yes){y,--yes}[Skip confirmation]' \
-            '--force[Attach after restart even from inside another pty]' \
-            '1:session:_pty_sessions'
-          ;;
         kill)
           _arguments \
             '1:session:_pty_sessions'
@@ -117,15 +108,6 @@ _pty() {
         rm|remove)
           _arguments \
             '1:session:_pty_sessions'
-          ;;
-        gc)
-          _arguments \
-            '(n --dry-run){n,--dry-run}[Preview without changing anything]' \
-            '--idle-days[Reap permanents with no attach in N days]' \
-            '--fast-fail-window[Fast-fail window (seconds; default 60)]' \
-            '--fast-fail-limit[Consecutive fast fails before flapping (default 3)]' \
-            '--print-launchd-plist[Emit a launchd plist that runs pty gc]' \
-            '--interval[Plist StartInterval seconds (default 30)]'
           ;;
         tag)
           _arguments \

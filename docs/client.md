@@ -31,49 +31,13 @@ Returns the session directory path — `$PTY_ROOT` if set (the legacy `$PTY_SESS
 
 Returns the Unix socket path for a session.
 
-### `gc(opts?: { dryRun?: boolean; idleDays?: number; fastFailWindowSec?: number; fastFailLimit?: number }): Promise<GcResult>`
-
-Run one reconciliation pass: sweep dead non-permanent sessions, kill orphaned `parent=` children, reap abandoned permanents, and respawn (or flap-skip) `strategy=permanent` sessions. The sweep is a backstop — a non-permanent session removes itself when its command finishes, so in practice it catches `vanished` sessions (SIGKILLed daemon, no cleanup code ran). Sessions tagged `keep` are never swept and are reported in `kept`. Returns a `GcResult` describing everything the pass did. Pass `{ dryRun: true }` to compute the same plan without mutating anything — useful for preview UIs.
-
-```typescript
-const result = await gc();
-console.log(`Removed ${result.removed.length}, respawned ${result.respawned.length}`);
-
-const plan = await gc({ dryRun: true });
-console.log(`Would remove: ${plan.removed.join(", ")}`);
-```
-
-```typescript
-interface GcResult {
-  removed: string[];                                                              // dead non-permanent sessions cleaned up (mostly vanished)
-  kept: string[];                                                                 // dead non-permanent sessions left alone because they are tagged `keep`
-  killedOrphanChildren: { name: string; parent: string; reason: "missing" | "dead" }[];
-  abandoned: { name: string; reason: "cwd-gone" | "idle"; idleDays?: number }[];  // live permanents reaped as abandoned
-  respawned: { name: string; ptyfileReread: boolean }[];
-  respawnFailed: { name: string; error: string }[];
-  flapped: { name: string; counter: number; limit: number; window: number }[];    // flipped to strategy.status=flapping this tick
-  flappingSkipped: string[];                                                       // already-flapping, skipped this tick
-}
-```
-
 ### `isGone(status): boolean`
 
 Semantic helper — returns `true` when `status` is `"exited"` or `"vanished"` (i.e. the session has metadata on disk but no live daemon). Use this in branches that mean "there's a record we might want to reuse" rather than the hand-rolled two-branch check.
 
-### `pruneOrphanLayoutTags(opts?: { dryRun?: boolean }): Promise<PrunedTagResult[]>`
-
-Walks running sessions and removes tag keys of the form `:l<pid>-<rand>` whose encoded PID is no longer alive. `pty gc` calls this after removing exited sessions. Pass `{ dryRun: true }` to preview without mutating metadata.
-
-```typescript
-interface PrunedTagResult {
-  name: string;
-  removedKeys: string[];
-}
-```
-
 ### `isReservedTagKey(key: string): boolean`
 
-Returns `true` for pty's internal bookkeeping keys (`ptyfile`, `ptyfile.session`, `ptyfile.tags`, `strategy`) and for any key starting with `:` (the tool-owned-tag convention). Downstream tools should hide reserved keys from user-facing listings by default but still allow writes — set and unset them as needed.
+Returns `true` for pty's internal bookkeeping keys (`ptyfile`, `ptyfile.session`, `ptyfile.tags`) and for any key starting with `:` (the tool-owned-tag convention). Downstream tools should hide reserved keys from user-facing listings by default but still allow writes — set and unset them as needed.
 
 ### `isKeepRequested(tags?: Record<string, string>): boolean`
 
@@ -83,7 +47,7 @@ Read tags from the session's *current* metadata rather than from a spawn-time sn
 
 ### `shouldReapAtExit(tags: Record<string, string> | undefined, ephemeral: boolean): boolean`
 
-The policy the daemon applies to its own registry entry as it shuts down, exposed so supervisors can predict it. `keep` wins over everything; then `ephemeral`; then `strategy=permanent` is retained for its supervisor; everything else is reaped.
+The policy the daemon applies to its own registry entry as it shuts down, exposed so other tools can predict it. `keep` wins over everything; then `ephemeral`; everything else follows the `PTY_REAP_ON_EXIT` default (reap unless set to `false`/`0`/`no`/`off`).
 
 Note this does not model the two cases decided outside the tag map: an external `pty kill` retains the session, and a `vanished` session (SIGKILLed daemon) never reaches this code at all.
 
@@ -135,8 +99,8 @@ interface SpawnDaemonOptions {
   args: string[];
   displayCommand: string;
   cwd?: string;                      // defaults to process.cwd()
-  ephemeral?: boolean;               // reap on ANY shutdown, incl. `pty kill` and strategy=permanent
-                                     // (non-permanent sessions already self-reap when their command ends;
+  ephemeral?: boolean;               // reap on ANY shutdown, incl. `pty kill`
+                                     // (sessions already self-reap when their command ends by default;
                                      //  a `keep` tag overrides this)
   rows?: number;                     // defaults to process.stdout.rows ?? 24
   cols?: number;                     // defaults to process.stdout.columns ?? 80

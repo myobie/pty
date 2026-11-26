@@ -5,7 +5,7 @@ description: >-
   builds, interactive CLIs, agents — in persistent, detachable terminal
   sessions. Reach for pty INSTEAD of `&` / nohup / raw background shell whenever
   you need to start work, go do something else, then come back to read its
-  output, send it input, or restart it; and for any interactive tool that needs
+  output, or send it input; and for any interactive tool that needs
   a real TTY (auth/keychain prompts, TUIs, REPLs).
 when_to_use: >-
   An agent needs to start a process and check on it later; run a dev server /
@@ -20,12 +20,12 @@ when_to_use: >-
 ## What it is
 `pty` runs a command in a managed terminal session you can detach from and
 reconnect to later, from anywhere (including over SSH). It's the terminal /
-session layer: `run`, `list`, `peek`, `send`, `restart`, `kill`, `up`.
+session layer: `run`, `list`, `peek`, `send`, `kill`, `up`.
 
 ## When to reach for it
 - A long-lived / background process: dev server, test suite, build, watcher, an agent.
 - An interactive CLI that needs a real TTY: keychain/auth prompts, a TUI, a REPL.
-- Any "start it, go do something else, come back to read / send / restart" task.
+- Any "start it, go do something else, come back to read / send" task.
 
 Prefer `pty` over `&` / `nohup` / pipes for these — you get lifecycle control,
 readable replayed output, and the ability to wait for specific text. For a
@@ -51,7 +51,7 @@ Tag the sessions you create; only touch sessions you created.
 - **Isolation is `PTY_ROOT`, not `PTY_SESSION_DIR`.** To keep scratch/test
   sessions out of the production registry, set `PTY_ROOT=<dir>`.
   `PTY_SESSION_DIR` is a deprecated alias and is *ignored* when `PTY_ROOT` is
-  already set (as it is inside a supervised session tree) — so setting only
+  already set (as it is inside a parent tool's session tree) — so setting only
   `PTY_SESSION_DIR` there leaks your sessions into the ambient registry. pty
   now warns when both are set.
 - **Sending text + Enter: mind the timing (top cause of "I sent it but nothing

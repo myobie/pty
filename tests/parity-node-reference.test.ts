@@ -254,17 +254,17 @@ describe("parity #3: send --seq pacing — canonical 300ms inter-item default", 
 //   * `pty run` runs the command DIRECTLY and creates NO session UNLESS one of
 //     two escape hatches is given: `-d`/`--detach` (create a background session
 //     and return) or `--force` (create a nested session and attach to it).
-//   * `pty attach` / `restart` / bare `pty` inside a session ERROR (exit 1);
+//   * `pty attach` / bare `pty` inside a session ERROR (exit 1);
 //     `--force` DOES bypass those.
 //
 // Most of this matrix is ALREADY the authoritative node spec in
 // tests/nesting-prevention.test.ts (attach refuse + --force bypass, run -a
-// refuse/fall-through, plain run-nested runs-directly, restart, interactive)
+// refuse/fall-through, plain run-nested runs-directly, interactive)
 // and tests/nesting.test.ts (`-d` bypasses, exit-code propagation). pty-rust
 // should mirror those files. The case we pin HERE is the R1 divergence the
 // nesting review surfaced and CoS ruled on (decision a, 2026-07-21): plain
 // `run --force` (no -a, no -d) CREATES a nested session — `--force` bypasses
-// run's guard the same way it bypasses attach's/restart's, matching pty's own
+// run's guard the same way it bypasses attach's, matching pty's own
 // `run --help` ("Create even from inside another pty session"). Node code was
 // the outlier (it used to treat `--force` as a no-op on `run` and still run
 // in-place); it now matches the docs + rust. pty-rust moves in lockstep.

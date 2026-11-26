@@ -5,7 +5,7 @@ A persistent terminal session manager. Run long-lived processes, detach, reconne
 ## Objectives
 
 - Replace tmux/zellij for **session persistence** of long-running processes
-- Simple CLI: `pty run -- <command>`, `pty attach <name>`, `pty peek <name>`, `pty restart <name>`
+- Simple CLI: `pty run -- <command>`, `pty attach <name>`, `pty peek <name>`, `pty send <name>`
 - Reliable detach/reattach with full screen replay (colors, cursor position, scrollback)
 - Work seamlessly over SSH (Unix sockets, no port management)
 - Multi-client support (multiple people can observe or interact with a session)
@@ -15,6 +15,7 @@ A persistent terminal session manager. Run long-lived processes, detach, reconne
 
 - **Not a window manager.** No splits, tabs, or layouts. Use kitty for that.
 - **Not a shell.** It wraps a single command per session.
+- **Not a supervisor.** No respawn-on-crash or reconciliation loop; a session that exits stays exited.
 - **Not a security boundary.** Unix socket permissions are standard file permissions. Peek mode is a convenience, not access control.
 
 ## Quick Reference
@@ -33,7 +34,6 @@ node --experimental-strip-types src/cli.ts attach <name>
 node --experimental-strip-types src/cli.ts peek <name>
 node --experimental-strip-types src/cli.ts peek -f <name>
 node --experimental-strip-types src/cli.ts list
-node --experimental-strip-types src/cli.ts restart <name>
 node --experimental-strip-types src/cli.ts kill <name>
 node --experimental-strip-types src/cli.ts test                  # run tests via vitest
 node --experimental-strip-types src/cli.ts test -t "pattern"     # run matching tests

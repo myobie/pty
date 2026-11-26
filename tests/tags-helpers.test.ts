@@ -64,13 +64,12 @@ describe("isReservedTagKey", () => {
     expect(isReservedTagKey("ptyfile")).toBe(true);
     expect(isReservedTagKey("ptyfile.session")).toBe(true);
     expect(isReservedTagKey("ptyfile.tags")).toBe(true);
-    expect(isReservedTagKey("strategy")).toBe(true);
   });
 
   it("does NOT reserve removed/user-facing keys", () => {
-    // supervisor.status is gone with the supervisor — must not still be
-    // reserved. parent= is a user-facing tag (drives orphan-kill in
-    // `pty gc`) so it stays visible in `pty list` by default.
+    // strategy / supervisor.status are gone with the supervisor — must not
+    // still be reserved; they are plain user tags now.
+    expect(isReservedTagKey("strategy")).toBe(false);
     expect(isReservedTagKey("supervisor.status")).toBe(false);
     expect(isReservedTagKey("parent")).toBe(false);
   });

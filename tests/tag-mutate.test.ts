@@ -166,11 +166,11 @@ describe("pty tag (mutable tags)", () => {
     await startDaemon(dir, name, "true", [], { keep: "true" }); // exits immediately
     await new Promise((r) => setTimeout(r, 1000));
 
-    const result = runCli(dir, "tag", name, "strategy=permanent");
+    const result = runCli(dir, "tag", name, "env=staging");
     expect(result.status).toBe(0);
 
     const meta = readMeta(dir, name);
-    expect(meta.tags).toEqual({ keep: "true", strategy: "permanent" });
+    expect(meta.tags).toEqual({ keep: "true", env: "staging" });
   }, 15000);
 
   it("errors on nonexistent session", () => {

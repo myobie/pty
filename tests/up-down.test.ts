@@ -179,16 +179,16 @@ command = "cat"
     writePtyToml(projDir, `
 [sessions.syncme]
 command = "cat"
-tags = { strategy = "permanent", role = "server" }
+tags = { env = "staging", role = "server" }
 `);
 
     const result = runCli(sessDir, "up", projDir);
-    expect(result.stdout).toContain("updated tags: strategy=permanent, role=server");
+    expect(result.stdout).toContain("updated tags: env=staging, role=server");
 
     // Verify tags were applied
     const sessions = listJson(sessDir);
     const session = sessions.find((s: any) => s.displayName === "syncme");
-    expect(session.tags.strategy).toBe("permanent");
+    expect(session.tags.env).toBe("staging");
     expect(session.tags.role).toBe("server");
     expect(session.tags.ptyfile).toBeDefined();
   }, 15000);

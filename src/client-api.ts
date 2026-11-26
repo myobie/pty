@@ -3,15 +3,14 @@
 
 // Session management
 export {
-  listSessions, getSession, gc, pruneOrphanLayoutTags, isGone,
+  listSessions, getSession, isGone,
   validateName, updateTags, setDisplayName,
   getSessionDir, getSocketPath,
   cleanupSocket, cleanupAll,
-  // Exposed for the same reason as `isReservedTagKey`: downstream tools
-  // (layout, supervisors) need to answer "is this session exempt
-  // from reaping?" without re-deriving which tag values count as set.
+  // Exposed so downstream tools can answer "is this session exempt from
+  // exit-time reaping?" without re-deriving which tag values count as set.
   KEEP_TAG, isKeepRequested, shouldReapAtExit,
-  type SessionInfo, type SessionMetadata, type PrunedTagResult, type GcResult,
+  type SessionInfo, type SessionMetadata,
 } from "./sessions.ts";
 
 // Session creation

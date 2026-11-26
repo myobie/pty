@@ -1,11 +1,7 @@
-// Nesting prevention: pty attach / restart / interactive / run -a all
-// refuse to start a client inside a session that's already a pty
-// client, because detach keybindings would route to the outer client
-// and the user gets tangled. --force overrides.
-//
-// Request originated from pty-layout-claude: every pty-layout pane
-// runs a shell with PTY_SESSION set, so `pty attach <other>` inside
-// a pane would silently create a nested client.
+// Nesting prevention: pty attach / interactive / run -a all refuse to
+// start a client inside a session that's already a pty client, because
+// detach keybindings would route to the outer client and the user gets
+// tangled. --force overrides.
 
 import { describe, it, expect, afterEach, afterAll } from "vitest";
 import * as fs from "node:fs";
@@ -117,11 +113,11 @@ describe("pty attach", () => {
     expect(r.stderr).toMatch(/--force/i);
   }, 15000);
 
-  it("refuses even for a dead-session attach (the restart-then-attach path)", async () => {
+  it("refuses even for a dead-session attach", async () => {
     const dir = makeSessionDir();
     const target = uniqueName();
-    // Write metadata only — no daemon — so cmdAttach takes the dead-session
-    // branch that would otherwise call doAttach after restart.
+    // Write metadata only — no daemon — so cmdAttach would take the
+    // dead-session branch.
     fs.writeFileSync(
       path.join(dir, `${target}.json`),
       JSON.stringify({
@@ -133,11 +129,11 @@ describe("pty attach", () => {
       }),
     );
 
-    const r = runCliNested(dir, "outer-session", "attach", "-r", target);
+    const r = runCliNested(dir, "outer-session", "attach", target);
     expect(r.status).not.toBe(0);
-    // Early guard — should not even reach the "Session X exited" / restart prompt.
+    // Early guard — should not even reach the dead-session report.
     expect(r.stderr).toContain('already inside pty session "outer-session"');
-    expect(r.stdout).not.toContain("Restart?");
+    expect(r.stderr).not.toContain("is not running");
   }, 15000);
 
   it("--force bypasses the guard — reaches the 'not found' check instead of the nesting refusal", () => {
@@ -156,56 +152,6 @@ describe("pty attach", () => {
     expect(forced.stderr).not.toContain("already inside pty session");
     expect(forced.stderr).toMatch(/not found/);
   });
-
-  it("--force can appear before or after -r in the argv", () => {
-    // Same trick as above — use a non-existent session so the --force path
-    // reaches the fast "not found" exit instead of the blocking attach.
-    const dir = makeSessionDir();
-    const bogus = `no-such-${Math.random().toString(36).slice(2, 8)}`;
-
-    const a = runCliNested(dir, "outer", "attach", "--force", "-r", bogus);
-    expect(a.stderr).not.toContain("already inside pty session");
-    expect(a.stderr).toMatch(/not found/);
-
-    const b = runCliNested(dir, "outer", "attach", "-r", "--force", bogus);
-    expect(b.stderr).not.toContain("already inside pty session");
-    expect(b.stderr).toMatch(/not found/);
-  });
-});
-
-describe("pty restart", () => {
-  it("restarts the session but skips the trailing attach when nested", async () => {
-    const dir = makeSessionDir();
-    const target = uniqueName();
-    await startDaemon(dir, target);
-
-    const r = runCliNested(dir, "outer-session", "restart", "-y", target);
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain(`Session "${target}" restarted.`);
-    expect(r.stdout).toMatch(/not attached.*outer-session/);
-  }, 20000);
-
-  it("--force restores restart+attach behavior (attach actually runs)", async () => {
-    const dir = makeSessionDir();
-    const target = uniqueName();
-    await startDaemon(dir, target);
-
-    // With --force we expect the old behavior: restart, then attach. Attach
-    // blocks on stdin in a non-TTY; we just verify the "not attached" notice
-    // is absent.
-    const r = runCliNested(dir, "outer-session", "restart", "-y", "--force", target);
-    expect(r.stdout).not.toMatch(/not attached/);
-  }, 20000);
-
-  it("non-nested restart unchanged (attaches after restart)", async () => {
-    const dir = makeSessionDir();
-    const target = uniqueName();
-    await startDaemon(dir, target);
-
-    const r = runCliNested(dir, null, "restart", "-y", target);
-    expect(r.stdout).toContain(`Session "${target}" restarted.`);
-    expect(r.stdout).not.toMatch(/not attached/);
-  }, 20000);
 });
 
 describe("pty interactive / bare pty", () => {
@@ -269,7 +215,7 @@ describe("pty run -a", () => {
     // Old behavior: --force was a no-op on `run`, so a nested `run --force` ran
     // the command directly in-place and created NO session. New behavior
     // (parity decision a, 2026-07-21): --force bypasses run's nesting guard the
-    // same way it bypasses attach's/restart's, creating a real (nested) session
+    // same way it bypasses attach's, creating a real (nested) session
     // and attaching to it. Launch detached and poll until it appears running —
     // the old in-place path never produced a session at all.
     const child = spawn(nodeBin, [cliPath, "run", "--force", "--id", target, "--", "cat"], {

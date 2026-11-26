@@ -5,7 +5,7 @@ _pty() {
   COMPREPLY=()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  commands="run attach a exec peek send list ls stats restart kill rm remove gc tag tag-multi rename up down test"
+  commands="run attach a exec peek send list ls stats kill rm remove tag tag-multi rename up down test"
 
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     if [[ "${cur}" == -* ]]; then
@@ -28,7 +28,7 @@ _pty() {
       ;;
     attach|a)
       if [[ "${cur}" == -* ]]; then
-        COMPREPLY=($(compgen -W "-r --auto-restart --force" -- "${cur}"))
+        COMPREPLY=($(compgen -W "--force" -- "${cur}"))
       else
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi
@@ -60,13 +60,6 @@ _pty() {
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi
       ;;
-    restart)
-      if [[ "${cur}" == -* ]]; then
-        COMPREPLY=($(compgen -W "-y --yes --force" -- "${cur}"))
-      else
-        COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
-      fi
-      ;;
     kill)
       if [[ "${cur}" == -* ]]; then
         COMPREPLY=($(compgen -W "" -- "${cur}"))
@@ -80,9 +73,6 @@ _pty() {
       else
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi
-      ;;
-    gc)
-      COMPREPLY=($(compgen -W "-n --dry-run --idle-days --fast-fail-window --fast-fail-limit --print-launchd-plist --interval" -- "${cur}"))
       ;;
     tag)
       if [[ "${cur}" == -* ]]; then

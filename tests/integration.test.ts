@@ -1180,10 +1180,10 @@ describe("integration", () => {
     peeker.destroy();
   });
 
-  // ─── restart ───
+  // ─── metadata through close / recreate ───
 
-  describe("restart", () => {
-    it("restart preserves command and cwd after killing a running session", async () => {
+  describe("metadata through close", () => {
+    it("a closed session's metadata can recreate it with the same command and cwd", async () => {
       const name = uniqueName();
       await startServer(name, "sh", ["-c", "echo 'original'; sleep 60"]);
       await new Promise((r) => setTimeout(r, 200));
@@ -1202,7 +1202,7 @@ describe("integration", () => {
       expect(screen.payload.toString()).toContain("original");
       client.destroy();
 
-      // Kill the server (simulating what cmdRestart does)
+      // Close the server
       await servers[servers.length - 1].close();
       servers.pop();
 
@@ -1212,11 +1212,11 @@ describe("integration", () => {
       expect(meta2!.command).toBe("sh");
       expect(meta2!.cwd).toBe(testCwd);
 
-      // Restart with the same metadata
+      // Recreate with the same metadata (what `pty run -a` does)
       await startServer(name, meta2!.command, meta2!.args, { cwd: meta2!.cwd });
       await new Promise((r) => setTimeout(r, 200));
 
-      // Verify the restarted session works
+      // Verify the recreated session works
       const client2 = await connect(name);
       const reader2 = new PacketReader();
       client2.write(encodeAttach(24, 80));
@@ -1225,7 +1225,7 @@ describe("integration", () => {
       client2.destroy();
     });
 
-    it("metadata persists through kill for restart", async () => {
+    it("metadata persists through kill", async () => {
       const name = uniqueName();
       const server = await startServer(name, "cat", ["-u"], { cwd: testCwd });
 
@@ -1236,13 +1236,11 @@ describe("integration", () => {
       expect(meta!.args).toEqual(["-u"]);
       expect(meta!.cwd).toBe(testCwd);
 
-      // Simulate what cmdRestart does for a running session:
-      // 1. Read metadata (already done above)
-      // 2. Kill process
+      // Kill the process
       await server.close();
       servers = servers.filter((s) => s !== server);
 
-      // 3. Metadata should still be on disk (close() only removes socket/pid)
+      // Metadata should still be on disk (close() only removes socket/pid)
       const metaAfterKill = readMetadata(name);
       expect(metaAfterKill).not.toBeNull();
       expect(metaAfterKill!.command).toBe("cat");

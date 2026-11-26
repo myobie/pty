@@ -56,8 +56,7 @@ export interface ServerOptions {
   /** When true, spawn the child with a scrubbed environment containing only
    *  a small allow-list of variables (plus any entries in `extraEnv`).
    *  Intended for contexts where the daemon may have inherited secrets that
-   *  shouldn't leak into the session (e.g., a daemon launched by pty-relay
-   *  for a remote client). See BUG-4. */
+   *  shouldn't leak into the session. */
   isolateEnv?: boolean;
   /** Additional `KEY=VALUE` env entries to add on top of the isolation
    *  allow-list. Only consulted when `isolateEnv` is true. */
@@ -546,21 +545,6 @@ export class PtyServer {
             client.cols = size.cols;
             client.attachSeq = ++this.attachCounter;
             const resized = this.negotiateSize();
-            // Stamp the last-attach timestamp so `pty gc --idle-days N`
-            // (and per-session `strategy.idle-days=N` tags) can detect
-            // abandonment. Best-effort — if the metadata file was
-            // concurrently mutated by another writer (`pty tag`,
-            // `pty rename`), our read-modify-write may lose a field, but
-            // that's the same last-write-wins semantic every other
-            // metadata mutation carries. Wrapped in try so a torn read
-            // never crashes the daemon on attach.
-            try {
-              const meta = readMetadata(this.name);
-              if (meta) {
-                meta.lastAttachAt = new Date().toISOString();
-                writeMetadata(this.name, meta);
-              }
-            } catch {}
 
             const sendScreen = () => {
               if (socket.destroyed) return;
@@ -944,8 +928,7 @@ if (process.argv[1]?.endsWith("/server.js")) {
 
   // Exit-time cleanup policy. Deliberately re-reads metadata at shutdown
   // instead of trusting `config.tags` (the spawn-time snapshot): `pty tag
-  // <name> keep` and `pty tag <name> strategy=permanent` both mutate a
-  // RUNNING session's tags on disk, and pinning a session you are about to
+  // <name> keep=true` mutates a RUNNING session's tags on disk, and pinning a session you are about to
   // debug is the main reason anyone sets `keep` at all. A stale read here
   // would reap exactly the session the operator asked us to preserve.
   //
@@ -983,8 +966,8 @@ if (process.argv[1]?.endsWith("/server.js")) {
   // Hard deadline for a graceful shutdown before the daemon force-exits. The
   // graceful path (server.close()) is itself only internally bounded on the
   // child-exit wait (~2s); the outer promise can still hang indefinitely if
-  // socketServer.close()'s callback never fires (a lingering/untracked socket). That is exactly how a restart wedged the
-  // daemon alive+orphaned (ppid=1), needing kill -9. This backstop guarantees
+  // socketServer.close()'s callback never fires (a lingering/untracked socket),
+  // which would leave the daemon alive+orphaned (ppid=1), needing kill -9. This backstop guarantees
   // the daemon exits — and reaps its child — regardless. Env-overridable so
   // tests can force the backstop path deterministically.
   const SHUTDOWN_DEADLINE_MS = (() => {
@@ -1015,9 +998,7 @@ if (process.argv[1]?.endsWith("/server.js")) {
     shutdownPromise = server.close().then(() => {
       clearTimeout(deadline);
       // `close()` has already re-flushed exit metadata with the final
-      // `lastLines`, so this reads the same tags a `pty gc` sweep would
-      // have read one tick later — the decision is identical, only the
-      // latency changes.
+      // `lastLines`, so the reap decision sees the latest tags.
       if (reapAtExit()) cleanupAll(config.name);
       process.exit(code);
     });

@@ -1,11 +1,10 @@
 // Exit-time cleanup of finished sessions — CONFIGURABLE.
 //
-// Whether a finished non-permanent session reaps itself at exit, or is preserved
-// (kept listed + peekable until `pty gc` sweeps it), is the config default set
-// by the `PTY_REAP_ON_EXIT` network/global knob (see `reapOnExitDefault`). The
-// SHIPPED default is REAP. Two per-session flags override the default either
-// way: `keep=true` forces preserve (and also exempts from gc), `--ephemeral`
-// forces reap.
+// Whether a finished session reaps itself at exit, or is preserved (kept
+// listed + peekable until `pty rm`), is the config default set by the
+// `PTY_REAP_ON_EXIT` knob (see `reapOnExitDefault`). The SHIPPED default is
+// REAP. Two per-session flags override the default either way: `keep=true`
+// forces preserve, `--ephemeral` forces reap.
 //
 // This file pins the whole policy: the reap default (the first describe runs
 // with PTY_REAP_ON_EXIT unset — the global test setup scrubs any ambient
@@ -148,7 +147,7 @@ afterEach(() => {
 });
 
 describe("exit-time reap: sessions that clean themselves up", () => {
-  it("removes a non-permanent session that exits cleanly", async () => {
+  it("removes a session that exits cleanly", async () => {
     const dir = makeSessionDir();
     const name = uniqueName();
     const pid = await startDaemon(dir, name, "true");
@@ -157,7 +156,7 @@ describe("exit-time reap: sessions that clean themselves up", () => {
     expect(await waitForGone(dir, name)).toEqual([]);
   }, 20000);
 
-  it("removes a non-permanent session that exits nonzero (a crash counts as an exit)", async () => {
+  it("removes a session that exits nonzero (a crash counts as an exit)", async () => {
     // The distinction the reap does NOT draw: a crashed session is just as
     // dead as a clean one, and its metadata is just as much garbage. Anyone
     // who wants to inspect a crash uses `keep`.
@@ -168,26 +167,12 @@ describe("exit-time reap: sessions that clean themselves up", () => {
     await waitForDaemonExit(pid);
     expect(await waitForGone(dir, name)).toEqual([]);
   }, 20000);
-
-  it("leaves nothing for `pty gc` to sweep afterwards", async () => {
-    // The end-to-end point of the change: gc becomes a no-op for this class
-    // of session because there is no longer a window in which it is listed.
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    const pid = await startDaemon(dir, name, "true");
-    await waitForDaemonExit(pid);
-    await waitForGone(dir, name);
-
-    const gc = runCli(dir, "gc");
-    expect(gc.stdout).not.toContain(name);
-    expect(gc.stdout).toContain("Nothing to clean up.");
-  }, 20000);
 });
 
 describe("config default = preserve (PTY_REAP_ON_EXIT=false)", () => {
   const PRESERVE = { env: { PTY_REAP_ON_EXIT: "false" } };
 
-  it("preserves a finished non-permanent session (peekable until gc)", async () => {
+  it("preserves a finished session (peekable until pty rm)", async () => {
     const dir = makeSessionDir();
     const name = uniqueName();
     const pid = await startDaemon(dir, name, "true", [], PRESERVE);
@@ -199,7 +184,7 @@ describe("config default = preserve (PTY_REAP_ON_EXIT=false)", () => {
     expect(sessionFiles(dir, name).some((f) => f.endsWith(".json"))).toBe(true);
   }, 20000);
 
-  it("still lets `pty gc` sweep the preserved session (gc owns cleanup)", async () => {
+  it("lets `pty rm` remove the preserved session", async () => {
     const dir = makeSessionDir();
     const name = uniqueName();
     const pid = await startDaemon(dir, name, "true", [], PRESERVE);
@@ -207,8 +192,7 @@ describe("config default = preserve (PTY_REAP_ON_EXIT=false)", () => {
     await new Promise((r) => setTimeout(r, 1000));
     expect(sessionFiles(dir, name).some((f) => f.endsWith(".json"))).toBe(true);
 
-    const gc = runCli(dir, "gc");
-    expect(gc.stdout).toContain(`Removed: ${name}`);
+    expect(runCli(dir, "rm", name).stdout).toContain("removed");
     expect(sessionFiles(dir, name)).toEqual([]);
   }, 25000);
 
@@ -265,19 +249,6 @@ describe("exit-time reap: exemptions", () => {
     expect(await waitForGone(dir, name)).toEqual([]);
   }, 20000);
 
-  it("retains a strategy=permanent session for its supervisor", async () => {
-    // A permanent session's exit metadata is the record its supervisor
-    // reconciles against to respawn it. Self-reaping would destroy exactly
-    // the thing the supervisor needs.
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    const pid = await startDaemon(dir, name, "true", [], { tags: { strategy: "permanent" } });
-
-    await waitForDaemonExit(pid);
-    await new Promise((r) => setTimeout(r, 1000));
-    expect(sessionFiles(dir, name).some((f) => f.endsWith(".json"))).toBe(true);
-  }, 20000);
-
   it("retains metadata when the daemon is stopped from outside (`pty kill`)", async () => {
     // `pty kill` is stop-and-keep, deliberately distinct from `pty rm`.
     // The child had not finished — someone interrupted it, nearly always to
@@ -293,21 +264,6 @@ describe("exit-time reap: exemptions", () => {
     const files = sessionFiles(dir, name);
     expect(files.some((f) => f.endsWith(".json"))).toBe(true);
     expect(files.some((f) => f.endsWith(".sock"))).toBe(false);
-  }, 20000);
-
-  it("still reaps a permanent session when --ephemeral is set", async () => {
-    // `--ephemeral` predates this policy and was already the aggressive
-    // opt-in. It keeps overriding everything except `keep`, so no existing
-    // caller of it regresses.
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    const pid = await startDaemon(dir, name, "true", [], {
-      tags: { strategy: "permanent" },
-      ephemeral: true,
-    });
-
-    await waitForDaemonExit(pid);
-    expect(await waitForGone(dir, name)).toEqual([]);
   }, 20000);
 
   it("lets `keep` win over --ephemeral", async () => {
@@ -342,11 +298,10 @@ describe("exit-time reap: exemptions", () => {
 });
 
 describe("exit-time reap: what it structurally cannot cover", () => {
-  it("leaves a vanished session for `pty gc`, and gc still sweeps it", async () => {
+  it("leaves a vanished session behind, and `pty rm` removes it", async () => {
     // The boundary of the whole feature. Self-cleanup runs in the daemon, so
     // a daemon that is SIGKILLed cannot perform it — the process that would
-    // do the cleaning is the one that died. Vanished sessions are therefore
-    // the residual duty that keeps gc's sweep alive.
+    // do the cleaning is the one that died.
     const dir = makeSessionDir();
     const name = uniqueName();
     const pid = await startDaemon(dir, name, "sh", ["-c", "sleep 60"]);
@@ -359,44 +314,7 @@ describe("exit-time reap: what it structurally cannot cover", () => {
     // Survived its own death: no exit record was ever written.
     expect(sessionFiles(dir, name).some((f) => f.endsWith(".json"))).toBe(true);
 
-    const gc = runCli(dir, "gc");
-    expect(gc.stdout).toContain(`Removed: ${name}`);
+    expect(runCli(dir, "rm", name).stdout).toContain("removed");
     expect(sessionFiles(dir, name)).toEqual([]);
-  }, 25000);
-
-  it("still sweeps a `pty kill`'d session, so kill retains only until the next sweep", async () => {
-    // Easy to misread the exit-path exemption as "killed sessions are safe".
-    // They are not: the child's onExit still wrote an exit record, so the
-    // session lands in gc as `status=exited` and gets swept. `pty kill` buys
-    // you retention until the next sweep; `keep` is what buys you forever.
-    // This is also the most common duty gc's sweep still has, which is why
-    // the sweep cannot simply be deleted.
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    const pid = await startDaemon(dir, name, "cat");
-
-    expect(runCli(dir, "kill", name).stdout).toContain("killed");
-    await waitForDaemonExit(pid);
-    await new Promise((r) => setTimeout(r, 500));
-    expect(sessionFiles(dir, name).some((f) => f.endsWith(".json"))).toBe(true);
-
-    const gc = runCli(dir, "gc");
-    expect(gc.stdout).toContain(`Removed: ${name}`);
-    expect(sessionFiles(dir, name)).toEqual([]);
-  }, 25000);
-
-  it("reports kept sessions from `pty gc` instead of silently skipping them", async () => {
-    // gc must agree with the exit path about `keep`: if it did not, a kept
-    // session would survive its own exit only to be swept by the next tick.
-    // Reporting makes "why is this dead session still listed?" answerable.
-    const dir = makeSessionDir();
-    const name = uniqueName();
-    const pid = await startDaemon(dir, name, "true", [], { tags: { keep: "true" } });
-    await waitForDaemonExit(pid);
-    await new Promise((r) => setTimeout(r, 500));
-
-    const gc = runCli(dir, "gc");
-    expect(gc.stdout).toContain(`Kept (keep tag): ${name}`);
-    expect(sessionFiles(dir, name).some((f) => f.endsWith(".json"))).toBe(true);
   }, 25000);
 });

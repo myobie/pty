@@ -2,7 +2,7 @@
  * Shared helpers for working with session tag filters.
  *
  * These are used by the pty CLI (`pty list --filter-tag`, `pty --filter-tag`)
- * and are exposed on `@compoundingtech/pty/client` so tools like pty-relay can accept
+ * and are exposed on `@compoundingtech/pty/client` so other tools can accept
  * and apply the same filter syntax.
  */
 
@@ -46,31 +46,27 @@ export function matchesAllTags(
 }
 
 /**
- * Keys that pty itself treats as internal bookkeeping. `strategy` drives
- * the `[permanent]` marker and tells `pty gc` to respawn the session on
- * exit; `ptyfile*` keys wire up the toml-managed-session plumbing. The
- * user-facing `parent=<name>` orphan-kill tag is intentionally NOT
- * reserved — it's a regular tag visible in `pty list`. Reserved keys
- * are visible in `pty list --tags` but hidden from the default listing.
+ * Keys that pty itself treats as internal bookkeeping: the `ptyfile*` keys
+ * wire up the toml-managed-session plumbing. Reserved keys are visible in
+ * `pty list --tags` but hidden from the default listing.
  */
 const EXACT_RESERVED = new Set([
   "ptyfile",
   "ptyfile.session",
   "ptyfile.tags",
-  "strategy",
 ]);
 
 /**
  * Returns `true` if the tag key is "reserved" — either one of pty's
  * internal bookkeeping keys (see above) or any key starting with `:`.
  *
- * The `:` prefix is a convention for **tool-owned tags** (e.g.,
- * pty-layout stamps `:l<pid>-<rand>` keys on sessions it owns a view
- * of). Consumers should hide reserved keys from user-facing listings
- * by default but still allow writes — tools need to set and unset them.
+ * The `:` prefix is a convention for **tool-owned tags** (keys a
+ * downstream tool stamps on sessions it manages). Consumers should hide
+ * reserved keys from user-facing listings by default but still allow
+ * writes — tools need to set and unset them.
  *
- * Exposed on `@compoundingtech/pty/client` so downstream tools (pty-relay,
- * pty-layout) can use the same rule without duplicating deny-lists.
+ * Exposed on `@compoundingtech/pty/client` so downstream tools can use the
+ * same rule without duplicating deny-lists.
  */
 export function isReservedTagKey(key: string): boolean {
   if (EXACT_RESERVED.has(key)) return true;

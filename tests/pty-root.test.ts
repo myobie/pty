@@ -1,6 +1,5 @@
 // Phase-2 per-network isolation: PTY_ROOT canonical env, --root flag,
-// PTY_SESSION_DIR legacy alias + one-time deprecation notice, per-root
-// gc plist Label + logPath.
+// PTY_SESSION_DIR legacy alias + one-time deprecation notice.
 
 import { describe, it, expect, afterAll } from "vitest";
 import * as fs from "node:fs";
@@ -139,58 +138,6 @@ describe("pty --root <path> global flag", () => {
     });
     expect(res.status).not.toBe(0);
     expect(res.stderr).toMatch(/--root requires a path/);
-  });
-});
-
-describe("pty gc --print-launchd-plist per-root Label + logPath", () => {
-  function plistFor(env: Record<string, string | undefined>) {
-    const res = runCli(["gc", "--print-launchd-plist"], {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      PTY_ROOT_LEGACY_SILENT: "1",
-      ...env,
-    });
-    expect(res.status).toBe(0);
-    return res.stdout;
-  }
-
-  it("default root keeps the legacy Label (backwards compat)", () => {
-    // No PTY_ROOT / PTY_SESSION_DIR — resolves to DEFAULT_SESSION_DIR.
-    const plist = plistFor({});
-    expect(plist).toContain("<string>com.compoundingtech.pty.gc</string>");
-    expect(plist).not.toContain("<string>com.compoundingtech.pty.gc.");
-  });
-
-  it("non-default root gets a suffixed Label (basename of root)", () => {
-    const dir = path.join(testRoot, "my-network");
-    fs.mkdirSync(dir, { recursive: true });
-    const plist = plistFor({ PTY_ROOT: dir });
-    expect(plist).toContain("<string>com.compoundingtech.pty.gc.my-network</string>");
-  });
-
-  it("non-default root's logPath lives inside that root", () => {
-    const dir = path.join(testRoot, "another-net");
-    fs.mkdirSync(dir, { recursive: true });
-    const plist = plistFor({ PTY_ROOT: dir });
-    expect(plist).toContain(`<string>${dir}/gc.log</string>`);
-  });
-
-  it("emits PTY_ROOT (canonical) in the plist's EnvironmentVariables", () => {
-    const dir = path.join(testRoot, "envcheck");
-    fs.mkdirSync(dir, { recursive: true });
-    const plist = plistFor({ PTY_ROOT: dir });
-    // The key line for PTY_ROOT appears; PTY_SESSION_DIR does NOT appear
-    // in the emitted plist (we no longer bake the legacy name).
-    expect(plist).toContain("<key>PTY_ROOT</key>");
-    expect(plist).not.toContain("<key>PTY_SESSION_DIR</key>");
-  });
-
-  it("sanitizes a pathological basename into a safe Label suffix", () => {
-    const dir = path.join(testRoot, "weird name with spaces");
-    fs.mkdirSync(dir, { recursive: true });
-    const plist = plistFor({ PTY_ROOT: dir });
-    // Spaces collapse to a single hyphen; label stays reverse-DNS-safe.
-    expect(plist).toContain("<string>com.compoundingtech.pty.gc.weird-name-with-spaces</string>");
   });
 });
 

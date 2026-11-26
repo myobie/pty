@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Removed: supervisor features
+
+pty wraps processes; it no longer supervises them. A supervisor, if wanted,
+belongs in a separate tool.
+
+- `pty gc` is gone, including `--dry-run`, `--idle-days`,
+  `--fast-fail-window`, `--fast-fail-limit`, and `--print-launchd-plist`.
+- `strategy=permanent` respawn, the fast-fail / `flapping` cap, abandoned-
+  session reaping (`strategy.abandon-if-cwd-gone`, `strategy.idle-days`), and
+  `parent=<name>` orphan-kill are gone. These tags are now ordinary user tags
+  with no meaning to pty; `strategy` is no longer a reserved key, and
+  `pty list` no longer shows `[permanent]` / `[flapping]` badges.
+- `pty restart` is gone, along with `pty attach -r/--auto-restart` and the
+  "Restart? [Y/n]" prompt when attaching to an exited session (attach now
+  prints the session's last lines and exits 1). Re-create a session with
+  `pty run -a --id <id> -- <cmd>` or `pty up`.
+- `pty up` / `pty down` are unchanged as start/stop of what `pty.toml`
+  declares; `pty down` no longer strips a `strategy` tag.
+- `gc`, `pruneOrphanLayoutTags`, `GcResult`, `PrunedTagResult`, and
+  `SpawnDaemonOptions.scrubEnv` are no longer exported.
+- A vanished session (SIGKILLed daemon) is now listed — and removable with
+  `pty rm` — on the first `pty list` after its death, instead of only on the
+  second.
+
+### Storage format
+
+- `lastAttachAt` is no longer written to `<name>.json` (it only fed
+  `pty gc --idle-days`).
+
 ### Removed: the events system
 
 pty no longer writes per-session `<name>.events.jsonl` logs:

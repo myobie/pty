@@ -83,7 +83,6 @@ const COMMANDS: readonly CommandSpec[] = [
     desc: "Attach to an existing session",
     dynamic: "sessions",
     flags: [
-      { name: "auto-restart", short: "r", desc: "Auto-restart if the session is exited" },
       { name: "force", desc: "Attach even from inside another pty" },
     ],
   },
@@ -136,15 +135,6 @@ const COMMANDS: readonly CommandSpec[] = [
     flags: [JSON_FLAG, { name: "all", desc: "Include every session" }],
   },
   {
-    name: "restart",
-    desc: "SIGTERM + respawn",
-    dynamic: "sessions",
-    flags: [
-      { name: "yes", short: "y", desc: "Skip confirmation" },
-      { name: "force", desc: "Attach after restart even from inside another pty" },
-    ],
-  },
-  {
     name: "kill",
     desc: "SIGTERM a running session",
     dynamic: "sessions",
@@ -154,18 +144,6 @@ const COMMANDS: readonly CommandSpec[] = [
     aliases: ["remove"],
     desc: "Remove exited metadata",
     dynamic: "sessions",
-  },
-  {
-    name: "gc",
-    desc: "Reconciliation pass",
-    flags: [
-      { name: "dry-run", short: "n", desc: "Preview without changing anything" },
-      { name: "idle-days", desc: "Reap permanents with no attach in N days" },
-      { name: "fast-fail-window", desc: "Fast-fail window (seconds; default 60)" },
-      { name: "fast-fail-limit", desc: "Consecutive fast fails before flapping (default 3)" },
-      { name: "print-launchd-plist", desc: "Emit a launchd plist that runs pty gc" },
-      { name: "interval", desc: "Plist StartInterval seconds (default 30)" },
-    ],
   },
   {
     name: "tag",
