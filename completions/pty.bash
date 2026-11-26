@@ -5,7 +5,7 @@ _pty() {
   COMPREPLY=()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  commands="run attach a exec peek send events list ls stats restart kill rm remove gc tag tag-multi emit rename up down test remote-serve"
+  commands="run attach a exec peek send events list ls stats restart kill rm remove gc tag tag-multi emit rename up down test"
 
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     if [[ "${cur}" == -* ]]; then
@@ -28,7 +28,7 @@ _pty() {
       ;;
     attach|a)
       if [[ "${cur}" == -* ]]; then
-        COMPREPLY=($(compgen -W "-r --auto-restart --force --remote" -- "${cur}"))
+        COMPREPLY=($(compgen -W "-r --auto-restart --force" -- "${cur}"))
       else
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi
@@ -38,14 +38,14 @@ _pty() {
       ;;
     peek)
       if [[ "${cur}" == -* ]]; then
-        COMPREPLY=($(compgen -W "-f --follow --plain --full --wait -t --timeout --remote" -- "${cur}"))
+        COMPREPLY=($(compgen -W "-f --follow --plain --full --wait -t --timeout" -- "${cur}"))
       else
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi
       ;;
     send)
       if [[ "${cur}" == -* ]]; then
-        COMPREPLY=($(compgen -W "--seq --with-delay --paste --remote" -- "${cur}"))
+        COMPREPLY=($(compgen -W "--seq --with-delay --paste" -- "${cur}"))
       else
         COMPREPLY=($(compgen -W "${names}" -- "${cur}"))
       fi
@@ -58,7 +58,7 @@ _pty() {
       fi
       ;;
     list|ls)
-      COMPREPLY=($(compgen -W "--json --tags --filter-tag --remote --status --older-than --newer-than --summary" -- "${cur}"))
+      COMPREPLY=($(compgen -W "--json --tags --filter-tag --status --older-than --newer-than --summary" -- "${cur}"))
       ;;
     stats)
       if [[ "${cur}" == -* ]]; then
@@ -127,9 +127,6 @@ _pty() {
       ;;
     test)
       COMPREPLY=($(compgen -W "--t" -- "${cur}"))
-      ;;
-    remote-serve)
-      COMPREPLY=($(compgen -W "--stdio --socket" -- "${cur}"))
       ;;
   esac
 }

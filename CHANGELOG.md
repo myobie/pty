@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Removed: remote / pty-relay support
+
+Remote access is moving to a separate tool (fabric), so pty no longer ships its
+own remote stack:
+
+- `pty remote-serve` is gone, along with `--remote <peer>` on `attach`, `peek`,
+  `send`, and `list`, and bare `pty list --remote` (pty-relay aggregate).
+- The interactive session list no longer queries `pty-relay` or shows remote
+  host groups; the `host/session` filter syntax is gone.
+- `attach()` / `peek()` / `send()` in the client library no longer accept a
+  pre-connected `socket` or a `reconnect` callback.
+
 ### Configurable exit-time cleanup for finished sessions
 
 Whether a finished non-permanent session reaps itself at exit, or is preserved

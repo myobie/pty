@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
-import { execFileSync, spawn as spawnChild, spawnSync } from "node:child_process";
 import { attach } from "../client.ts";
 import {
   listSessions, acquireLock, releaseLock,
@@ -90,62 +89,12 @@ function currentTheme() {
 }
 
 // ============================================================
-// Relay integration
-// ============================================================
-
-export interface RemoteSession {
-  name: string;
-  status: string;
-  command?: string;
-  cwd?: string;
-  /** Optional tags reported by the relay (e.g., pty-relay ls --json). Used
-   *  by the interactive TUI's --filter-tag to filter remote sessions. */
-  tags?: Record<string, string>;
-}
-
-export interface RelayHost {
-  label: string;
-  url: string;
-  sessions: RemoteSession[];
-  spawn_enabled: boolean;
-  error: string | null;
-}
-
-let relayBin: string | null = null;
-try {
-  relayBin = execFileSync("which", ["pty-relay"], { encoding: "utf-8" }).trim();
-} catch {}
-
-const relayHosts = signal<RelayHost[]>([]);
-
-/** Fetch remote sessions from pty-relay asynchronously.
- *  Updates the relayHosts signal when data arrives, triggering a re-render. */
-function refreshRelayHosts(): void {
-  if (!relayBin) return;
-  const child = spawnChild(relayBin, ["ls", "--json"], {
-    stdio: ["ignore", "pipe", "ignore"],
-    timeout: 10000,
-  });
-  let stdout = "";
-  child.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
-  child.on("close", (code) => {
-    if (code === 0 && stdout.trim()) {
-      try {
-        relayHosts.set(JSON.parse(stdout));
-      } catch {}
-    }
-  });
-}
-
-// ============================================================
 // Computed values
 // ============================================================
 
 export interface ListItem {
-  type: "session" | "create" | "remote" | "remote-create";
+  type: "session" | "create";
   session?: SessionInfo;
-  remote?: { host: RelayHost; session: RemoteSession };
-  remoteHost?: RelayHost;
 }
 
 const sortedSessions = computed<SessionInfo[]>(() => {
@@ -168,10 +117,6 @@ function filterAndSort(filter: string, items: ListItem[]): ListItem[] {
       displayName = item.session.metadata?.displayName ?? "";
       cmd = item.session.metadata?.displayCommand ?? "";
       cwd = item.session.metadata?.cwd ?? "";
-    } else if (item.type === "remote" && item.remote) {
-      name = item.remote.session.name;
-      cmd = item.remote.session.command ?? "";
-      cwd = item.remote.session.cwd ?? "";
     } else {
       continue; // skip "create" items during filter
     }
@@ -180,7 +125,7 @@ function filterAndSort(filter: string, items: ListItem[]): ListItem[] {
     const cwdResult = fuzzyMatch(filter, cwd);
     const cmdResult = fuzzyMatch(filter, cmd);
     if (!nameResult.match && !displayNameResult.match && !cwdResult.match && !cmdResult.match) continue;
-    const runningBonus = (item.type === "session" && item.session?.status === "running") || (item.type === "remote" && item.remote?.session.status === "running") ? 100000 : 0;
+    const runningBonus = item.type === "session" && item.session?.status === "running" ? 100000 : 0;
     const score = runningBonus + Math.max(
       displayNameResult.match ? displayNameResult.score + 10000 : 0,
       nameResult.match ? nameResult.score + 10000 : 0,
@@ -193,72 +138,21 @@ function filterAndSort(filter: string, items: ListItem[]): ListItem[] {
   return matches.map(m => m.item);
 }
 
-/** Build filtered groups from local sessions and relay hosts.
+/** Build the filtered list group from local sessions.
  *  Exported for unit testing. */
 export function buildFilteredGroups(
   filter: string,
   localSessions: SessionInfo[],
-  hosts: RelayHost[],
 ): SelectableGroup<ListItem>[] {
-  // Parse "host/session" filter syntax
-  let hostFilter = "";
-  let sessionFilter = filter;
-  if (filter.includes("/")) {
-    const slashIdx = filter.indexOf("/");
-    hostFilter = filter.slice(0, slashIdx).trim();
-    sessionFilter = filter.slice(slashIdx + 1).trim();
-  }
-
   const showCreate = !filter || "new".startsWith(filter.toLowerCase());
-
-  // Local group — skip if host filter is set (user is filtering by remote host)
-  const groups: SelectableGroup<ListItem>[] = [];
-  if (!hostFilter || fuzzyMatch(hostFilter, "local").match) {
-    const localItems: ListItem[] = localSessions.map(s => ({ type: "session" as const, session: s }));
-    const filteredLocal = sessionFilter ? filterAndSort(sessionFilter, localItems) : localItems;
-    const localWithCreate: ListItem[] = showCreate ? [...filteredLocal, { type: "create" }] : filteredLocal;
-    groups.push({ title: "Local", items: localWithCreate });
-  }
-
-  // Remote groups from relay
-  for (const host of hosts) {
-    if (host.error) continue;
-    // If host filter is set, only include matching hosts
-    if (hostFilter && !fuzzyMatch(hostFilter, host.label).match) continue;
-
-    const remoteItems: ListItem[] = host.sessions.map(s => ({
-      type: "remote" as const,
-      remote: { host, session: s },
-    }));
-    const filtered = sessionFilter ? filterAndSort(sessionFilter, remoteItems) : remoteItems;
-    const items: ListItem[] = [...filtered];
-    if (host.spawn_enabled && showCreate) {
-      items.push({ type: "remote-create", remoteHost: host });
-    }
-    if (items.length > 0 || !filter) {
-      groups.push({ title: host.label, items });
-    }
-  }
-
-  return groups;
+  const localItems: ListItem[] = localSessions.map(s => ({ type: "session" as const, session: s }));
+  const filteredLocal = filter ? filterAndSort(filter, localItems) : localItems;
+  const items: ListItem[] = showCreate ? [...filteredLocal, { type: "create" }] : filteredLocal;
+  return [{ title: "Local", items }];
 }
 
 const filteredGroups = computed<SelectableGroup<ListItem>[]>(() => {
-  // When --filter-tag is active, filter remote sessions by tag too. Hosts
-  // whose relay reports no tags will simply render no matching sessions.
-  const required = filterTags.get();
-  const requireTagMatch = Object.keys(required).length > 0;
-  const hosts = requireTagMatch
-    ? relayHosts.get().map((h) => ({
-        ...h,
-        sessions: h.sessions.filter((s) => matchesAllTags(s.tags, required)),
-      }))
-    : relayHosts.get();
-  return buildFilteredGroups(
-    filterField.get().text,
-    sortedSessions.get(),
-    hosts,
-  );
+  return buildFilteredGroups(filterField.get().text, sortedSessions.get());
 });
 
 // Total item count across all groups (for scroll region)
@@ -283,29 +177,6 @@ function renderListItem(item: ListItem, _index: number, selected: boolean): UINo
   const sel = selected ? "\u25b8 " : "  ";
   if (item.type === "create") {
     return [text(sel + "+ Create new session...", selected ? "accent" : "muted", { bold: selected, truncate: true })];
-  }
-
-  if (item.type === "remote-create") {
-    return [text(sel + "+ Create new session...", selected ? "accent" : "muted", { bold: selected, truncate: true })];
-  }
-
-  if (item.type === "remote" && item.remote) {
-    const rs = item.remote.session;
-    const icon = rs.status === "running" ? "\u25cf" : "\u25cb";
-    const cwdStr = rs.cwd ? shortPath(rs.cwd) : "";
-    const cmd = rs.command ?? "";
-    const tagStr = renderTagsInline(rs.tags);
-    const nameStr = `${sel}${icon} ${rs.name}${tagStr}`;
-    const detailStr = `  ${cwdStr}  ${cmd}`;
-    const line = nameStr + detailStr;
-
-    if (selected) {
-      return [text(line, "accent", { bold: true, truncate: true })];
-    }
-    return [
-      text(nameStr, rs.status === "running" ? "primary" : "muted", { bold: true }),
-      text(detailStr, "muted", { dim: true, truncate: true }),
-    ];
   }
 
   const s = item.session!;
@@ -380,15 +251,11 @@ const listScreen = screen({
             text(" (type to filter)", "muted", { dim: true }),
           );
 
-    const hasRelay = relayHosts.get().length > 0;
-
     return [
       panel("pty", [
         filterLine,
         text("", "muted"), // blank line
-        hasRelay
-          ? groupedSelectable(region, groups, renderListItem)
-          : groupedSelectable(region, groups, renderListItem, () => []),
+        groupedSelectable(region, groups, renderListItem, () => []),
       ]),
       footer(`\u2191\u2193 select  \u23ce attach  ctrl+g theme (${themeNames[themeIndex.get()]})  q quit`),
     ];
@@ -427,17 +294,6 @@ const listScreen = screen({
         // random id and no displayName. The user can `pty rename` and/or
         // `pty exec` from inside to promote it.
         doCreate(defaultCwd(), randomSessionName(), defaultShell());
-        return true;
-      }
-      if (item.type === "remote-create" && item.remoteHost) {
-        // One-keystroke remote create: ask pty-relay to spawn a shell on the
-        // remote host with a random id. The relay is responsible for the
-        // remote-side shell/cwd defaults.
-        doSpawnRemote(item.remoteHost, randomSessionName());
-        return true;
-      }
-      if (item.type === "remote" && item.remote) {
-        doAttachRemote(item.remote.host, item.remote.session);
         return true;
       }
       if (item.session) {
@@ -516,74 +372,6 @@ async function doRestart(session: SessionInfo): Promise<void> {
     return;
   }
   doAttach(session.name);
-}
-
-/** Build the argv for attaching to a remote session. ssh:// peers have no
- *  path-in-URL convention — pty-relay's connect looks them up by label +
- *  a `--session <name>` flag. Token URLs still take the session name as
- *  a path segment (parseToken handles that). Exported for unit testing. */
-export function buildAttachRemoteArgs(host: RelayHost, session: RemoteSession): string[] {
-  if (host.url.startsWith("ssh://")) {
-    return ["connect", host.label, "--session", session.name];
-  }
-  const url = host.url.replace(/#.*$/, "") + "/" + session.name +
-    (host.url.includes("#") ? "#" + host.url.split("#").slice(1).join("#") : "");
-  return ["connect", url];
-}
-
-function doAttachRemote(host: RelayHost, session: RemoteSession): void {
-  if (!relayBin) return;
-  pauseApp();
-
-  const result = spawnSync(relayBin, buildAttachRemoteArgs(host, session), {
-    stdio: "inherit",
-  });
-
-  // Refresh and resume. Preserve the filter and (when in-bounds) the
-  // selection so the user lands back where they were — closes #27.
-  (async () => {
-    const updated = await listSessions();
-    refreshRelayHosts();
-    batch(() => {
-      sessions.set(updated);
-      const maxIdx = Math.max(0, totalItems.get() - 1);
-      if (selectedIndex.peek() > maxIdx) selectedIndex.set(maxIdx);
-    });
-    resumeApp();
-  })();
-}
-
-/** Build the argv for `pty-relay connect <url> --spawn <name>` with tags
- *  forwarded as `--tag key=value`. Exported for unit testing. */
-export function buildSpawnRemoteArgs(url: string, name: string, tags: Record<string, string>): string[] {
-  const argv = ["connect", url, "--spawn", name];
-  for (const [k, v] of Object.entries(tags)) {
-    argv.push("--tag", `${k}=${v}`);
-  }
-  return argv;
-}
-
-function doSpawnRemote(host: RelayHost, name: string): void {
-  if (!relayBin) return;
-  pauseApp();
-
-  // Forward --filter-tag tags to the relay so the newly-spawned remote
-  // session is tagged and stays within the filtered view.
-  const argv = buildSpawnRemoteArgs(host.url, name, filterTags.peek());
-  const result = spawnSync(relayBin, argv, {
-    stdio: "inherit",
-  });
-
-  (async () => {
-    const updated = await listSessions();
-    refreshRelayHosts();
-    batch(() => {
-      sessions.set(updated);
-      const maxIdx = Math.max(0, totalItems.get() - 1);
-      if (selectedIndex.peek() > maxIdx) selectedIndex.set(maxIdx);
-    });
-    resumeApp();
-  })();
 }
 
 function doAttach(name: string): void {
@@ -749,9 +537,6 @@ export async function runInteractive(options?: RunInteractiveOptions): Promise<v
       }
     }
   }
-
-  // Fetch relay hosts in the background (non-blocking)
-  refreshRelayHosts();
 
   myApp = app({
     screen: () => listScreen,

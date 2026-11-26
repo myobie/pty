@@ -63,21 +63,17 @@ export interface PeekOptions {
   full?: boolean; // If true, include full scrollback, not just the viewport.
   onExit?: (code: number) => void;
   onDetach?: () => void;
-  /** Speak the peek protocol over this ALREADY-CONNECTED socket instead of
-   *  dialing the local `<name>.sock`. Used by `peek --remote`: a fabric-dialed,
-   *  control-server-routed socket that transparently pipes to the remote
-   *  session's daemon. When set, `name` is only used for display. */
-  socket?: net.Socket;
 }
 
 /** Read-only view of a session. Input is ignored by the server. */
 export function peek(options: PeekOptions): void {
+  const socketPath = getSocketPath(options.name);
   const reader = new PacketReader();
-  const socket = options.socket ?? net.createConnection(getSocketPath(options.name));
+  const socket = net.createConnection(socketPath);
   const stdout = process.stdout;
   const follow = options.follow ?? false;
 
-  const onReady = () => {
+  socket.on("connect", () => {
     socket.write(encodePeek(options.plain, options.full));
 
     if (follow) {
@@ -100,18 +96,7 @@ export function peek(options: PeekOptions): void {
       });
       stdin.resume();
     }
-  };
-
-  // A caller-supplied socket is already connected (dialed + routed over fabric),
-  // so there's no "connect" event to wait for — kick off on the next tick.
-  if (options.socket) process.nextTick(onReady);
-  else socket.on("connect", onReady);
-
-  // Track whether we ever received a screen. If the connection closes before
-  // any screen arrives in one-shot mode, the session isn't serving us (e.g. a
-  // `--remote` route to a name that doesn't exist on the peer, where the control
-  // server closes the tunnel) — surface that instead of exiting 0 silently.
-  let gotScreen = false;
+  });
 
   socket.on("data", (data: Buffer) => {
     let packets;
@@ -123,7 +108,6 @@ export function peek(options: PeekOptions): void {
     for (const packet of packets) {
       switch (packet.type) {
         case MessageType.SCREEN:
-          gotScreen = true;
           stdout.write(packet.payload);
           if (!follow) {
             if (!options.plain) {
@@ -158,16 +142,8 @@ export function peek(options: PeekOptions): void {
   });
 
   socket.on("error", (err: NodeJS.ErrnoException) => {
-    // ECONNRESET/EPIPE also mean "gone": a `--remote` route to a missing session
-    // has the control server close the tunnel as we write the first frame.
-    const notReachable = err.code === "ENOENT" || err.code === "ECONNREFUSED"
-      || err.code === "ECONNRESET" || err.code === "EPIPE";
-    if (notReachable) {
-      console.error(
-        options.socket
-          ? `Remote session "${options.name}" not found or not running.`
-          : `Session "${options.name}" not found or not running.`,
-      );
+    if (err.code === "ENOENT" || err.code === "ECONNREFUSED") {
+      console.error(`Session "${options.name}" not found or not running.`);
     } else {
       console.error(`Connection error: ${err.message}`);
     }
@@ -177,16 +153,6 @@ export function peek(options: PeekOptions): void {
   socket.on("close", () => {
     if (process.stdin.isTTY && process.stdin.isRaw) {
       process.stdin.setRawMode(false);
-    }
-    // Closed in one-shot mode before any screen — the (possibly remote) session
-    // isn't reachable. Don't exit 0 with no output.
-    if (!follow && !gotScreen) {
-      console.error(
-        options.socket
-          ? `Remote session "${options.name}" not found or not running.`
-          : `Session "${options.name}" not found or not running.`,
-      );
-      process.exit(1);
     }
   });
 }
@@ -203,10 +169,6 @@ export interface SendOptions {
    *  must have bracketed paste enabled (DECSET 2004); most modern
    *  shells and TUIs do by default. */
   paste?: boolean;
-  /** Speak the send protocol over this ALREADY-CONNECTED socket instead of
-   *  dialing the local `<name>.sock`. Used by `send --remote`: a fabric-dialed,
-   *  control-server-routed socket. When set, `name` is only used for display. */
-  socket?: net.Socket;
 }
 
 /** Default spacing (ms) the `pty send` CLI inserts between `--seq` items when
@@ -227,9 +189,10 @@ export function resolveSeqDelayMs(withDelaySecs: number | undefined): number {
 
 /** Send data to a session without attaching. Silent on success. */
 export function send(options: SendOptions): void {
-  const socket = options.socket ?? net.createConnection(getSocketPath(options.name));
+  const socketPath = getSocketPath(options.name);
+  const socket = net.createConnection(socketPath);
 
-  const onReady = async () => {
+  socket.on("connect", async () => {
     if (options.paste && options.data.length > 0) {
       socket.write(encodeData(BRACKETED_PASTE_START));
     }
@@ -243,23 +206,11 @@ export function send(options: SendOptions): void {
       socket.write(encodeData(BRACKETED_PASTE_END));
     }
     socket.end();
-  };
-
-  // A caller-supplied socket is already connected (dialed + routed over fabric).
-  if (options.socket) process.nextTick(onReady);
-  else socket.on("connect", onReady);
-
-  let finished = false;
+  });
 
   socket.on("error", (err: NodeJS.ErrnoException) => {
-    const notReachable = err.code === "ENOENT" || err.code === "ECONNREFUSED"
-      || err.code === "ECONNRESET" || err.code === "EPIPE";
-    if (notReachable) {
-      console.error(
-        options.socket
-          ? `Remote session "${options.name}" not found or not running.`
-          : `Session "${options.name}" not found or not running.`,
-      );
+    if (err.code === "ENOENT" || err.code === "ECONNREFUSED") {
+      console.error(`Session "${options.name}" not found or not running.`);
     } else {
       console.error(`Connection error: ${err.message}`);
     }
@@ -267,21 +218,7 @@ export function send(options: SendOptions): void {
   });
 
   socket.on("finish", () => {
-    finished = true;
     process.exit(0);
-  });
-
-  // Closed before our write finished — the (possibly remote) session isn't
-  // reachable (e.g. a `--remote` route to a missing session). Don't exit 0.
-  socket.on("close", () => {
-    if (!finished) {
-      console.error(
-        options.socket
-          ? `Remote session "${options.name}" not found or not running.`
-          : `Session "${options.name}" not found or not running.`,
-      );
-      process.exit(1);
-    }
   });
 }
 
@@ -310,11 +247,7 @@ export interface StatsResult {
     pid: number;
     resources: ProcessResources | null;
   };
-  clients: {
-    total: number;
-    attached: number;
-    readOnly: number;
-  };
+  clients: { total: number; attached: number; readOnly: number };
   modes: {
     sgrMouse: boolean;
     cursorHidden: boolean;
@@ -377,91 +310,73 @@ export interface AttachOptions {
   name: string;
   onExit?: (code: number) => void;
   onDetach?: () => void;
-  /** Attach over this ALREADY-CONNECTED socket instead of dialing the local
-   *  `<name>.sock`. Used by `attach --remote`: a fabric-dialed, control-server-
-   *  routed socket. When set, `name` is only used for display. */
-  socket?: net.Socket;
-  /** Re-establish the (routed) socket after a loud disconnect — e.g. for
-   *  `attach --remote`. Contract:
-   *   - RESOLVE a socket → reconnected; re-attach over it.
-   *   - RESOLVE null → transient/transport failure (host unreachable) → keep
-   *     retrying with backoff (unlimited by default — a roaming laptop can
-   *     reopen hours later).
-   *   - REJECT → clean give-up: the host is reachable but the session is gone.
-   *  A recoverable stall keeps the socket open (no close event), so reconnect
-   *  fires only on a genuine close (fabric's loud give-up), never on a stall. */
-  reconnect?: () => Promise<net.Socket | null>;
 }
 
-/** Backoff schedule for `attach --remote` reconnect attempts, then a cap. */
-const RECONNECT_BACKOFF_MS = [100, 250, 500, 1000, 2000, 5000, 10000];
-const RECONNECT_BACKOFF_CAP_MS = 15000;
-/** Consecutive transport-failure attempts before giving up. Default: UNLIMITED
- *  while the terminal is open — the faithful roaming behavior (close the laptop,
- *  travel, reopen, and it comes back; the user stops it with Ctrl-\ / Ctrl-C).
- *  A reachable-but-gone session gives up cleanly regardless (a rejected reconnect,
- *  see AttachOptions.reconnect). Env-overridable for a finite bound in scripts. */
-const RECONNECT_MAX_ATTEMPTS = (() => {
-  const raw = Number(process.env.PTY_RECONNECT_MAX_ATTEMPTS);
-  return Number.isInteger(raw) && raw > 0 ? raw : Infinity;
-})();
-
 export function attach(options: AttachOptions): void {
+  const socketPath = getSocketPath(options.name);
+  const reader = new PacketReader();
+  const socket = net.createConnection(socketPath);
+
   const stdin = process.stdin;
   const stdout = process.stdout;
-  const canReconnect = !!options.reconnect;
-
-  // `socket` is mutable: the reconnect loop swaps in a fresh routed socket, and
-  // the (once-wired) input handlers write to whichever socket is current.
-  let socket: net.Socket = options.socket ?? net.createConnection(getSocketPath(options.name));
-  const firstPreConnected = !!options.socket;
-  let reader = new PacketReader();
 
   let detaching = false;
   let rawWasSet = false;
   let exitCode = 0;
-  let exitHandled = false;
-  let sessionExited = false; // saw an EXIT packet — the session really ended; don't reconnect
-  let reconnecting = false;
-  let inputWired = false;
   let stdinDataHandler: ((data: Buffer) => void) | null = null;
   let resizeHandler: (() => void) | null = null;
 
   function enterRawMode(): void {
-    if (stdin.isTTY && !stdin.isRaw) { stdin.setRawMode(true); rawWasSet = true; }
-  }
-  function exitRawMode(): void {
-    if (rawWasSet && stdin.isTTY) stdin.setRawMode(false);
-  }
-  function teardownInput(): void {
-    if (stdinDataHandler) { stdin.removeListener("data", stdinDataHandler); stdinDataHandler = null; }
-    if (resizeHandler && stdout instanceof tty.WriteStream) { stdout.removeListener("resize", resizeHandler); resizeHandler = null; }
-  }
-  function cleanExit(): void {
-    teardownInput();
-    exitRawMode();
-    try { socket.destroy(); } catch {}
-  }
-  function finish(code: number): void {
-    if (exitHandled) return;
-    exitHandled = true;
-    cleanExit();
-    if (options.onExit) options.onExit(code); else process.exit(code);
+    if (stdin.isTTY && !stdin.isRaw) {
+      stdin.setRawMode(true);
+      rawWasSet = true;
+    }
   }
 
-  // Wire stdin/resize forwarding ONCE. Handlers write to the CURRENT `socket`,
-  // so they keep working after the reconnect loop swaps the socket.
-  function wireInput(): void {
-    if (inputWired) return;
-    inputWired = true;
+  function exitRawMode(): void {
+    if (rawWasSet && stdin.isTTY) {
+      stdin.setRawMode(false);
+    }
+  }
+
+  function cleanExit(): void {
+    if (stdinDataHandler) {
+      stdin.removeListener("data", stdinDataHandler);
+      stdinDataHandler = null;
+    }
+    if (resizeHandler && stdout instanceof tty.WriteStream) {
+      stdout.removeListener("resize", resizeHandler);
+      resizeHandler = null;
+    }
+    exitRawMode();
+    socket.destroy();
+  }
+
+  socket.on("connect", () => {
+    enterRawMode();
+
+    // Tell the server our terminal size
+    const rows = (stdout as tty.WriteStream).rows ?? 24;
+    const cols = (stdout as tty.WriteStream).columns ?? 80;
+    socket.write(encodeAttach(rows, cols));
+
+    // Forward stdin to server
+    // Double Ctrl+\ passthrough: press once = detach, press twice quickly = send Ctrl+\ to process
     let lastDetachKeyTime = 0;
     const DOUBLE_TAP_MS = 300;
+
     stdinDataHandler = (raw: Buffer) => {
       const data = normalizeDetachKey(raw);
+
       // Fast path: no detach key in this chunk
-      if (data.indexOf(DETACH_KEY) === -1) { try { socket.write(encodeData(data.toString())); } catch {} return; }
+      if (data.indexOf(DETACH_KEY) === -1) {
+        socket.write(encodeData(data.toString()));
+        return;
+      }
+
       // Slow path: detach key found — process byte by byte
       const forward: number[] = [];
+
       for (let i = 0; i < data.length; i++) {
         if (data[i] === DETACH_KEY) {
           const now = Date.now();
@@ -475,7 +390,7 @@ export function attach(options: AttachOptions): void {
             setTimeout(() => {
               if (lastDetachKeyTime === now) {
                 detaching = true;
-                try { socket.write(encodeDetach()); } catch {}
+                socket.write(encodeDetach());
                 cleanExit();
                 stdout.write(TERMINAL_SANITIZE + CURSOR_TO_BOTTOM + "\r\n[detached]\r\n");
                 options.onDetach?.();
@@ -486,29 +401,34 @@ export function attach(options: AttachOptions): void {
           forward.push(data[i]);
         }
       }
-      if (forward.length > 0) { try { socket.write(encodeData(Buffer.from(forward).toString())); } catch {} }
+
+      if (forward.length > 0) {
+        socket.write(encodeData(Buffer.from(forward).toString()));
+      }
     };
     stdin.on("data", stdinDataHandler);
-    // Explicitly resume stdin — see the note on readline leaving flowing=false.
+
+    // Explicitly resume stdin. We cannot rely on the auto-resume from
+    // .on("data") because Node.js skips it when _readableState.flowing
+    // is exactly `false` (as opposed to the initial `null`). This state
+    // can be left behind by readline (restart prompt) or other code that
+    // previously consumed stdin.
     stdin.resume();
+
+    // Handle terminal resize
     if (stdout instanceof tty.WriteStream) {
-      resizeHandler = () => { try { socket.write(encodeResize(stdout.rows, stdout.columns)); } catch {} };
+      resizeHandler = () => {
+        const rows = stdout.rows;
+        const cols = stdout.columns;
+        socket.write(encodeResize(rows, cols));
+      };
       stdout.on("resize", resizeHandler);
     }
-  }
+  });
 
-  function onReady(): void {
-    enterRawMode();
-    const rows = (stdout as tty.WriteStream).rows ?? 24;
-    const cols = (stdout as tty.WriteStream).columns ?? 80;
-    try { socket.write(encodeAttach(rows, cols)); } catch {}
-    wireInput();
-  }
-
-  function handleData(data: Buffer): void {
+  socket.on("data", (data: Buffer) => {
     let packets;
-    try { packets = reader.feed(data); }
-    catch (err: any) {
+    try { packets = reader.feed(data); } catch (err: any) {
       console.error(`pty client: dropping connection — ${err.message}`);
       try { socket.destroy(); } catch {}
       return;
@@ -518,93 +438,51 @@ export function attach(options: AttachOptions): void {
         case MessageType.DATA:
           stdout.write(packet.payload);
           break;
+
         case MessageType.SCREEN:
-          // Clear screen and write the replayed buffer (also how a reconnect resumes).
+          // Clear screen and write the replayed buffer
           stdout.write("\x1b[2J\x1b[H");
           stdout.write(packet.payload);
           break;
+
         case MessageType.EXIT:
           exitCode = decodeExit(packet.payload);
-          sessionExited = true; // real exit — never reconnect past it
+          exitHandled = true;
+          cleanExit();
           stdout.write(TERMINAL_SANITIZE + CURSOR_TO_BOTTOM + `\r\n[${options.name} exited with code ${exitCode}]\r\n`);
-          finish(exitCode);
+          options.onExit?.(exitCode);
           return;
       }
     }
-  }
+  });
 
-  function handleDisconnect(err?: NodeJS.ErrnoException): void {
-    if (exitHandled || detaching || reconnecting) return;
-    if (canReconnect && !sessionExited) { void reconnectLoop(); return; }
-    // No reconnect: preserve the original not-found / exit-code behavior.
-    if (err) {
-      cleanExit();
-      const notReachable = err.code === "ENOENT" || err.code === "ECONNREFUSED"
-        || err.code === "ECONNRESET" || err.code === "EPIPE";
-      if (notReachable) {
-        console.error(options.socket
-          ? `Remote session "${options.name}" not found or not running.`
-          : `Session "${options.name}" not found or not running.`);
-      } else {
-        console.error(`Connection error: ${err.message}`);
-      }
-      finish(1);
+  let exitHandled = false;
+
+  socket.on("error", (err: NodeJS.ErrnoException) => {
+    if (exitHandled) return;
+    exitHandled = true;
+    cleanExit();
+    if (err.code === "ENOENT" || err.code === "ECONNREFUSED") {
+      console.error(`Session "${options.name}" not found or not running.`);
     } else {
-      finish(exitCode);
+      console.error(`Connection error: ${err.message}`);
     }
-  }
+    if (options.onExit) {
+      options.onExit(1);
+    } else {
+      process.exit(1);
+    }
+  });
 
-  function bindSocket(s: net.Socket, preConnected: boolean): void {
-    reader = new PacketReader();
-    s.on("data", handleData);
-    s.on("error", (err: NodeJS.ErrnoException) => handleDisconnect(err));
-    s.on("close", () => handleDisconnect());
-    if (preConnected) process.nextTick(onReady);
-    else s.on("connect", onReady);
-  }
-
-  // Re-establish the routed socket on a loud disconnect and re-attach; the
-  // daemon replays screen+modes so the session resumes. Only reached when
-  // `options.reconnect` is set (attach --remote) and the session didn't EXIT.
-  async function reconnectLoop(): Promise<void> {
-    if (reconnecting) return;
-    reconnecting = true;
-    stdout.write(`\r\n[reconnecting… — Ctrl-\\ or Ctrl-C to stop]\r\n`);
-    let attempt = 0;
-    while (!detaching && !exitHandled) {
-      const delay = RECONNECT_BACKOFF_MS[attempt] ?? RECONNECT_BACKOFF_CAP_MS;
-      await new Promise((r) => setTimeout(r, delay));
-      if (detaching || exitHandled) break;
-      let fresh: net.Socket | null = null;
-      try {
-        fresh = await options.reconnect!();
-      } catch {
-        // Reject = reachable host that says the session is gone → clean give-up.
-        // (Transport failures resolve null, so we keep retrying below.)
-        if (detaching || exitHandled) break;
-        reconnecting = false;
-        stdout.write(TERMINAL_SANITIZE + CURSOR_TO_BOTTOM + `\r\n[${options.name} session ended]\r\n`);
-        finish(0);
-        return;
-      }
-      if (detaching || exitHandled) { try { fresh?.destroy(); } catch {} break; }
-      if (fresh) {
-        socket = fresh; // input handlers now target the fresh socket
-        reconnecting = false;
-        bindSocket(fresh, true); // pre-connected; onReady → encodeAttach → daemon SCREEN replay
-        return;
-      }
-      // Transport failure (host unreachable) — retry, unlimited by default so a
-      // laptop closed for hours still reconnects on reopen. Only a finite env cap
-      // ends it (besides the user's Ctrl-\ / Ctrl-C).
-      if (++attempt >= RECONNECT_MAX_ATTEMPTS) {
-        reconnecting = false;
-        stdout.write(TERMINAL_SANITIZE + CURSOR_TO_BOTTOM + `\r\n[${options.name}: connection lost — re-run \`pty attach --remote\` to reconnect]\r\n`);
-        finish(1);
-        return;
+  socket.on("close", () => {
+    if (!detaching && !exitHandled) {
+      exitHandled = true;
+      cleanExit();
+      if (options.onExit) {
+        options.onExit(exitCode);
+      } else {
+        process.exit(exitCode);
       }
     }
-  }
-
-  bindSocket(socket, firstPreConnected);
+  });
 }

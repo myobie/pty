@@ -40,7 +40,6 @@ import {
 import { readPtyFile, commandWithEnvExports, type PtySessionDef } from "./ptyfile.ts";
 import { extractFilterTags as extractFilterTagsImpl, matchesAllTags, isReservedTagKey } from "./tags.ts";
 import { parseDuration, formatDuration } from "./duration.ts";
-import { serveRemoteControl, runRemoteServeStdio, fetchRemoteList, dialAndRoute, RouteRefusedError, PTY_REMOTE_ALPN, FABRIC_BIN } from "./remote.ts";
 
 // Name this process so it shows up meaningfully in ps/top/htop/btm instead of
 // "MainThread" (V8's default main-thread name under Node 24+). `process.title`
@@ -94,27 +93,24 @@ Flags:
   --tag key=value      Tag the session (repeatable)
   --tag keep=true      Exempt from reaping: keep metadata/logs after exit
   --cwd <path>         Working directory for the command
-  --isolate-env        Scrub the child env to a safe allow-list (for remote-reachable sessions)
+  --isolate-env        Scrub the child env to a safe allow-list
   --force              Create even from inside another pty session (bypass the nesting guard)
 
 Examples:
   pty run -- node server.js
   pty run -d --name "API" --tag role=web -- node server.js`,
 
-  attach: `Usage: pty attach [-r] [--force] [--remote <peer>] <ref>
+  attach: `Usage: pty attach [-r] [--force] <ref>
 
 Reconnect to a session (alias: pty a). Detach again with Ctrl+\\.
 
 Flags:
   -r, --auto-restart   Auto-restart the session if it has exited
   --force              Attach even from inside another pty session (nested)
-  --remote <peer>      Attach a session on a fabric peer (over fabric); <ref> is
-                       the session's name/id ON THE REMOTE
 
 Examples:
   pty attach myserver
-  pty attach -r myserver
-  pty attach --remote hetzner myshell`,
+  pty attach -r myserver`,
 
   exec: `Usage: pty exec -- <command> [args...]
 
@@ -125,7 +121,7 @@ Examples:
   pty exec -- codex
   pty exec -- bash -l`,
 
-  peek: `Usage: pty peek [-f] [--plain] [--full] [--wait <text> [-t <sec>]] [--remote <peer>] <ref>
+  peek: `Usage: pty peek [-f] [--plain] [--full] [--wait <text> [-t <sec>]] <ref>
 
 Print a session's screen (or follow it, or wait for text) without attaching.
 
@@ -135,17 +131,13 @@ Flags:
   -f, --follow         Follow output read-only (Ctrl+\\ to stop)
   --wait <text>        Block until <text> appears on screen
   -t, --timeout <sec>  Timeout (seconds) for --wait
-  --remote <peer>      Peek a session on a fabric peer (over fabric); <ref> is
-                       the session's name/id ON THE REMOTE (--wait not yet supported)
 
 Examples:
   pty peek --plain myserver
-  pty peek --remote hetzner myserver
   pty peek --wait "Listening" -t 10 --plain myserver`,
 
   send: `Usage: pty send <ref> "text"
        pty send <ref> --seq <chunk> [--seq key:<name>] ...
-       pty send --remote <peer> <ref> "text"
 
 Send text or key events to a session. Raw text is sent with NO implicit newline —
 to send text followed by Enter, use --seq (see the second example).
@@ -157,13 +149,10 @@ Flags:
                        trailing key:return doesn't race ahead of the program
                        parsing the text. --with-delay 0 = straight stream (no gap).
   --paste "<text>"     Wrap the payload in bracketed-paste markers
-  --remote <peer>      Send to a session on a fabric peer (over fabric); <ref> is
-                       the session's name/id ON THE REMOTE
 
 Examples:
   pty send myserver "hello"
-  pty send myserver --seq "git status" --seq key:return        # 0.3s gap by default
-  pty send --remote hetzner myserver --seq "ls" --seq key:return`,
+  pty send myserver --seq "git status" --seq key:return        # 0.3s gap by default`,
 
   events: `Usage: pty events [--all | <ref>] [--recent] [--json] [--wait <type> [-t <sec>]]
 
@@ -180,7 +169,7 @@ Examples:
   pty events myserver
   pty events --recent --json myserver`,
 
-  list: `Usage: pty list [--json] [--tags] [--filter-tag k=v] [--remote [<peer>]] [--status <s>] [--summary]
+  list: `Usage: pty list [--json] [--tags] [--filter-tag k=v] [--status <s>] [--summary]
 
 List sessions (alias: pty ls). User tags show by default.
 
@@ -188,9 +177,6 @@ Flags:
   --json               Emit JSON
   --tags               Include internal bookkeeping tags (ptyfile*, strategy.*)
   --filter-tag k=v     Only sessions with the tag (repeatable, ALL must match)
-  --remote <peer>      Also list a fabric peer's sessions (over fabric; the peer
-                       runs 'pty remote-serve' exposed as 'fabric expose pty-remote')
-  --remote             Bare (no peer): include pty-relay hosts (when installed)
   --status <state>     Filter by status: running | exited | vanished
   --older-than <dur>   Only sessions older than a duration (e.g. 30m, 2h, 3d)
   --newer-than <dur>   Only sessions newer than a duration
@@ -198,34 +184,7 @@ Flags:
 
 Examples:
   pty list
-  pty list --remote hetzner
   pty list --filter-tag role=web --json`,
-
-  "remote-serve": `Usage: pty remote-serve (--stdio | --socket <path>)
-
-Serve the remote-access control protocol so a fabric peer can expose pty and
-other machines can 'pty <cmd> --remote <this-peer>'. Reads sessions from the
-ambient PTY_ROOT — run it in the same env the sessions use. Two forms:
-
-  --stdio            On-demand: serve ONE connection over stdin/stdout, then exit.
-                     fabric spawns it per dial and owns accept + persistence +
-                     roaming (a drop/reconnect reuses the SAME process). No
-                     persistent pty daemon. The recommended fabric form.
-  --socket <path>    Listening daemon: bind a Unix socket for a fabric peer to
-                     expose. Pick a path OUTSIDE PTY_ROOT (a control socket inside
-                     it is mis-scanned as a phantom session). Run it WRAPPED —
-                     'setsid sh -c "…"', systemd, launchd — so pty is a CHILD of
-                     the session leader (exec'd as a bare session leader without a
-                     TTY it can exit on detach). Being retired in favor of --stdio.
-
-Flags:
-  PTY_REMOTE_SERVE_DEBUG=1   Env: log signal/exit/exception lifecycle to stderr
-
-Examples:
-  fabric expose pty-remote --exec -- pty remote-serve --stdio   # on-demand (recommended)
-  pty remote-serve --socket ~/.local/state/pty-remote.sock      # listening daemon
-  setsid sh -c 'pty remote-serve --socket ~/.local/state/pty-remote.sock' </dev/null &   # wrapped
-  fabric expose pty-remote --socket ~/.local/state/pty-remote.sock   # expose the listening form`,
 
   stats: `Usage: pty stats [--json] [--all] [<ref>]
 
@@ -401,21 +360,18 @@ Create sessions:
   pty run --tag key=value -- <command>    Tag a session (repeatable)
   pty run --cwd /path -- <command>        Run in a specific directory
   pty run --isolate-env -- <command>      Scrub the child env to a safe allow-list
-                                          (intended for remote-reachable sessions)
   pty run --force -- <command>            Create even from inside another pty session (nested)
 
 Attach & interact:
   pty attach <ref>                        Attach to an existing session (alias: pty a)
   pty attach --force <ref>                Attach even from inside another pty session (nested)
   pty attach -r <ref>                     Attach, auto-restart if the session is exited
-  pty attach --remote <peer> <ref>        Attach a session on a fabric peer (over fabric)
   pty exec -- <command> [args...]         Replace the current session's process (inside a session)
   pty send <ref> "text"                   Send raw text (no implicit newline)
   pty send <ref> --seq "text" --seq key:return   Send an ordered sequence of chunks / key events
                                           (0.3s gap between items by default)
   pty send <ref> --with-delay <sec> --seq ...    Override the gap; --with-delay 0 = straight stream
   pty send <ref> --paste "<big text>"     Wrap the payload in bracketed-paste markers
-  pty send --remote <peer> <ref> "text"   Send to a session on a fabric peer (over fabric)
 
 Observe:
   pty peek <ref>                          Print current screen and exit
@@ -423,7 +379,6 @@ Observe:
   pty peek --full <ref>                   Print full scrollback (not just the viewport)
   pty peek --wait "text" [-t N] <ref>     Wait until text appears (optional timeout in seconds)
   pty peek -f <ref>                       Follow output read-only (Ctrl+\\ to stop)
-  pty peek --remote <peer> <ref>          Peek a session on a fabric peer (over fabric)
   pty events <ref>                        Follow events from a session
   pty events --all                        Follow events from every session, interleaved
   pty events --recent <ref>               Print recent events and exit
@@ -435,10 +390,6 @@ Observe:
   pty list --json                         List sessions as JSON
   pty list --tags                         Include internal bookkeeping tags (ptyfile*, strategy.*)
   pty list --filter-tag key=value         Filter to sessions with the tag (repeatable, ALL must match)
-  pty list --remote <peer>                List a fabric peer's sessions (over fabric)
-  pty list --remote                       Include remote sessions via pty-relay (when installed)
-  pty remote-serve --stdio                Serve remote access on-demand (fabric --exec spawns it per dial)
-  pty remote-serve --socket <path>        Serve remote access as a listening daemon (being retired)
 
 Modify:
   pty rename <label>                      Inside a session: set its displayName
@@ -869,12 +820,10 @@ async function main(): Promise<void> {
       let autoRestart = false;
       let force = false;
       let attachName: string | null = null;
-      let attachRemotePeer: string | null = null;
       for (let ai = 1; ai < args.length; ai++) {
         const a = args[ai];
         if (a === "--auto-restart" || a === "-r") autoRestart = true;
         else if (a === "--force") force = true;
-        else if (a === "--remote" && ai + 1 < args.length) { attachRemotePeer = args[++ai]; }
         else if (!attachName) attachName = a;
         else {
           console.error(`pty attach: unexpected argument "${a}"`);
@@ -882,14 +831,13 @@ async function main(): Promise<void> {
         }
       }
       if (!attachName) {
-        console.error("Usage: pty attach [-r|--auto-restart] [--force] [--remote <peer>] <name>");
+        console.error("Usage: pty attach [-r|--auto-restart] [--force] <name>");
         process.exit(1);
       }
       // Nesting guard runs BEFORE name validation / ref resolution. A nested
       // caller gets the informative nesting message even if they mistyped
       // the session name — otherwise they'd fix the typo, try again, and
-      // only then discover they shouldn't attach at all. Applies to --remote
-      // too: a nested remote attach tangles detach keys just the same.
+      // only then discover they shouldn't attach at all.
       ensureNotNested("attach", {
         force,
         hint:
@@ -897,13 +845,8 @@ async function main(): Promise<void> {
           "  Detach first (Ctrl+\\) or, from inside pty-layout, use ^]n to pick a session.\n" +
           "  Pass --force to attach anyway (nested clients are usually a mistake).",
       });
-      if (attachRemotePeer) {
-        // The name is the session's id ON THE REMOTE — don't resolve locally.
-        await cmdAttachRemote(attachRemotePeer, attachName);
-      } else {
-        const resolvedAttachName = await resolveRef(attachName);
-        await cmdAttach(resolvedAttachName, autoRestart, force);
-      }
+      const resolvedAttachName = await resolveRef(attachName);
+      await cmdAttach(resolvedAttachName, autoRestart, force);
       break;
     }
 
@@ -926,7 +869,6 @@ async function main(): Promise<void> {
       let full = false;
       const waitPatterns: string[] = [];
       let timeoutSec = 0;
-      let remotePeer: string | null = null;
       let pi = 1;
       while (pi < args.length && args[pi].startsWith("-")) {
         if (args[pi] === "-f" || args[pi] === "--follow") { follow = true; pi++; }
@@ -934,58 +876,30 @@ async function main(): Promise<void> {
         else if (args[pi] === "--full") { full = true; pi++; }
         else if (args[pi] === "--wait" && pi + 1 < args.length) { waitPatterns.push(args[pi + 1]); pi += 2; }
         else if ((args[pi] === "-t" || args[pi] === "--timeout") && pi + 1 < args.length) { timeoutSec = parseFloat(args[pi + 1]); pi += 2; }
-        else if (args[pi] === "--remote" && pi + 1 < args.length) { remotePeer = args[pi + 1]; pi += 2; }
         else break;
       }
       const peekName = args[pi];
       if (!peekName) {
-        console.error("Usage: pty peek [-f] [--plain] [--full] [--wait <pattern>] [-t <seconds>] [--remote <peer>] <name>");
+        console.error("Usage: pty peek [-f] [--plain] [--full] [--wait <pattern>] [-t <seconds>] <name>");
         process.exit(1);
       }
-      if (remotePeer) {
-        if (waitPatterns.length > 0) {
-          console.error("pty peek --wait is not supported with --remote yet.");
-          process.exit(1);
-        }
-        // The name is the session's id/name ON THE REMOTE host — don't resolve
-        // it against local sessions.
-        await cmdPeekRemote(remotePeer, peekName, follow, plain, full);
+      const resolvedPeekName = await resolveRef(peekName);
+      if (waitPatterns.length > 0) {
+        await cmdPeekWait(resolvedPeekName, waitPatterns, timeoutSec, plain);
       } else {
-        const resolvedPeekName = await resolveRef(peekName);
-        if (waitPatterns.length > 0) {
-          await cmdPeekWait(resolvedPeekName, waitPatterns, timeoutSec, plain);
-        } else {
-          cmdPeek(resolvedPeekName, follow, plain, full);
-        }
+        cmdPeek(resolvedPeekName, follow, plain, full);
       }
       break;
     }
 
     case "send": {
-      // Extract `--remote <peer>` from anywhere (it takes the peer as its value)
-      // before the positional name/text parsing.
-      let sendRemotePeer: string | null = null;
-      const rawSend = args.slice(1);
-      const filteredSend: string[] = [];
-      for (let k = 0; k < rawSend.length; k++) {
-        if (rawSend[k] === "--remote") {
-          sendRemotePeer = rawSend[k + 1] ?? null;
-          if (!sendRemotePeer) {
-            console.error("pty send --remote requires a <peer>.");
-            process.exit(1);
-          }
-          k++; // skip the value
-          continue;
-        }
-        filteredSend.push(rawSend[k]);
-      }
-      const sendName = filteredSend[0];
+      const sendName = args[1];
       if (!sendName) {
-        console.error('Usage: pty send [--remote <peer>] <name> "text"  or  pty send <name> --seq "text" --seq key:return');
+        console.error('Usage: pty send <name> "text"  or  pty send <name> --seq "text" --seq key:return');
         process.exit(1);
       }
 
-      let sendArgs = filteredSend.slice(1);
+      let sendArgs = args.slice(2);
       // --paste can appear anywhere; pull it out before the rest of the
       // parsing so its position relative to --seq / text doesn't matter.
       let paste = false;
@@ -1056,18 +970,13 @@ async function main(): Promise<void> {
       // Default to a 0.3s inter-item gap so a trailing key:return doesn't race
       // ahead of the program parsing the typed text. `--with-delay 0` opts out.
       const sendDelayMs = resolveSeqDelayMs(delaySecs);
-      if (sendRemotePeer) {
-        // The name is the session's id ON THE REMOTE — don't resolve locally.
-        await cmdSendRemote(sendRemotePeer, sendName, data, sendDelayMs, paste);
-      } else {
-        const resolvedSendName = await resolveRef(sendName);
-        send({
-          name: resolvedSendName,
-          data,
-          delayMs: sendDelayMs,
-          ...(paste ? { paste: true } : {}),
-        });
-      }
+      const resolvedSendName = await resolveRef(sendName);
+      send({
+        name: resolvedSendName,
+        data,
+        delayMs: sendDelayMs,
+        ...(paste ? { paste: true } : {}),
+      });
       break;
     }
 
@@ -1113,8 +1022,6 @@ async function main(): Promise<void> {
       let statusFilter: "running" | "exited" | "vanished" | null = null;
       let olderThanMs: number | null = null;
       let newerThanMs: number | null = null;
-      let remoteFlag = false;
-      let remotePeer: string | null = null;
       const consumed = new Set<number>();
       for (let i = 1; i < listArgs.length; i++) {
         const arg = listArgs[i];
@@ -1137,18 +1044,6 @@ async function main(): Promise<void> {
           else newerThanMs = parsed;
           consumed.add(i); consumed.add(i + 1);
           i++;
-        } else if (arg === "--remote") {
-          // `--remote <peer>` lists that peer's sessions over fabric. Bare
-          // `--remote` (no peer, or followed by another flag) keeps the legacy
-          // pty-relay aggregate. A following non-flag token is the peer name.
-          remoteFlag = true;
-          if (val && !val.startsWith("-")) {
-            remotePeer = val;
-            consumed.add(i); consumed.add(i + 1);
-            i++;
-          } else {
-            consumed.add(i);
-          }
         }
       }
       const remainingArgs = listArgs.filter((_, i) => !consumed.has(i));
@@ -1159,41 +1054,12 @@ async function main(): Promise<void> {
       await cmdList({
         json: jsonFlag,
         showTags: tagsFlag,
-        remote: remoteFlag,
-        remotePeer,
         filterTags: listFilterTags,
         statusFilter,
         olderThanMs,
         newerThanMs,
         summary: summaryFlag,
       });
-      break;
-    }
-
-    case "remote-serve": {
-      // On-demand fabric `--exec` form: serve ONE connection over stdin/stdout
-      // then exit. fabric spawns it per dial and owns accept + persistence +
-      // roaming. The recommended (fabric-only) shape — no persistent daemon.
-      if (args.includes("--stdio")) {
-        runRemoteServeStdio();
-        break;
-      }
-      // Listening-daemon form (being retired): bind a Unix socket for a fabric
-      // peer to expose.
-      const sockIdx = args.indexOf("--socket");
-      const sockPath = sockIdx >= 0 ? args[sockIdx + 1] : null;
-      if (!sockPath) {
-        console.error("Usage: pty remote-serve (--stdio | --socket <path>)");
-        console.error(
-          "Serve the remote-access control protocol for a fabric peer to expose.\n" +
-          "  --stdio          on-demand, spawned by fabric per dial (recommended):\n" +
-          "                   fabric expose pty-remote --exec -- pty remote-serve --stdio\n" +
-          "  --socket <path>  listening daemon (fabric expose pty-remote --socket <path>)\n" +
-          "Run in the same PTY_ROOT env as the sessions; put --socket OUTSIDE PTY_ROOT."
-        );
-        process.exit(1);
-      }
-      await cmdRemoteServe(sockPath);
       break;
     }
 
@@ -1769,100 +1635,9 @@ async function cmdPeek(name: string, follow: boolean, plain: boolean, full = fal
   });
 }
 
-/** `pty peek --remote <peer> <name>`: dial the peer's exposed pty control
- *  socket over fabric, route it to the named remote session, and run the
- *  ordinary peek protocol over that tunnel. */
-async function cmdPeekRemote(
-  peer: string,
-  name: string,
-  follow: boolean,
-  plain: boolean,
-  full: boolean,
-): Promise<void> {
-  let socket;
-  try {
-    socket = await dialAndRoute(peer, name);
-  } catch (e) {
-    console.error(`pty peek --remote ${peer}: ${(e as Error).message}`);
-    process.exit(1);
-  }
-  peek({
-    name,
-    follow,
-    plain,
-    full,
-    socket,
-    onDetach: () => process.exit(0),
-    onExit: (code) => process.exit(code),
-  });
-}
-
-/** `pty send --remote <peer> <name> …`: dial the peer's exposed pty control
- *  socket over fabric, route it to the named remote session, and send over the
- *  same tunnel the local `pty send` uses. */
-async function cmdSendRemote(
-  peer: string,
-  name: string,
-  data: string[],
-  delayMs: number,
-  paste: boolean,
-): Promise<void> {
-  let socket;
-  try {
-    socket = await dialAndRoute(peer, name);
-  } catch (e) {
-    console.error(`pty send --remote ${peer}: ${(e as Error).message}`);
-    process.exit(1);
-  }
-  send({
-    name,
-    data,
-    delayMs,
-    socket,
-    ...(paste ? { paste: true } : {}),
-  });
-}
-
-/** `pty attach --remote <peer> <name>`: dial the peer's exposed pty control
- *  socket over fabric, route it to the named remote session, and attach over
- *  that tunnel — the resilient shell is a long-lived remote pty you attach to. */
-async function cmdAttachRemote(peer: string, name: string): Promise<void> {
-  let socket;
-  try {
-    socket = await dialAndRoute(peer, name);
-  } catch (e) {
-    console.error(`pty attach --remote ${peer}: ${(e as Error).message}`);
-    process.exit(1);
-  }
-  attach({
-    name,
-    socket,
-    // On a loud fabric close, re-dial + re-route to the same remote session and
-    // re-attach (the daemon replays its screen, so the session resumes). A
-    // recoverable transport stall keeps the socket open, so it's just waited out.
-    // Contract: null = transport failure (host unreachable) → attach keeps
-    // retrying; throw = the host is reachable but the session is gone → attach
-    // gives up cleanly.
-    reconnect: async () => {
-      try {
-        return await dialAndRoute(peer, name);
-      } catch (e) {
-        if (e instanceof RouteRefusedError) throw e; // reachable-but-gone → clean give-up
-        return null; // transport failure → keep retrying (unlimited by default)
-      }
-    },
-    onDetach: () => process.exit(0),
-    onExit: (code) => process.exit(code),
-  });
-}
-
 interface ListOptions {
   json?: boolean;
   showTags?: boolean;
-  remote?: boolean;
-  /** When set, list this fabric peer's sessions over fabric (the new path);
-   *  `remote` without a peer keeps the legacy pty-relay aggregate. */
-  remotePeer?: string | null;
   filterTags?: Record<string, string>;
   statusFilter?: "running" | "exited" | "vanished" | null;
   olderThanMs?: number | null;
@@ -1870,59 +1645,10 @@ interface ListOptions {
   summary?: boolean;
 }
 
-async function cmdRemoteServe(socketPath: string): Promise<void> {
-  // Diagnostics for the detached-liveness investigation — off unless
-  // PTY_REMOTE_SERVE_DEBUG is set, so normal service logs stay quiet.
-  const debug = !!process.env.PTY_REMOTE_SERVE_DEBUG;
-  const dlog = (m: string) => { if (debug) console.error(`[remote-serve ${new Date().toISOString()}] ${m}`); };
-
-  const server = serveRemoteControl(socketPath);
-  server.on("error", (e) => {
-    console.error(`pty remote-serve: ${e.message}`);
-    process.exit(1);
-  });
-  server.on("listening", () => {
-    console.log(`pty remote-serve listening on ${socketPath}`);
-    dlog(`up pid=${process.pid} stdinTTY=${!!process.stdin.isTTY}`);
-  });
-
-  // Belt: pin the event loop so nothing about stdin/handle-refcounting can drain
-  // it. Suspenders (the real fix): a detached service must outlive the terminal
-  // or session that launched it. SIGHUP's default action is termination, so a
-  // plain `… </dev/null &` / setsid / fabric-shell launch is killed by the
-  // hangup the moment its launching session tears down (the ref'd timer can't
-  // save a process from an unhandled terminating signal — which is why the
-  // timer alone didn't hold on Linux). Ignore SIGHUP, like a daemon should.
-  // SIGTERM/SIGINT remain the graceful way to stop it.
-  const keepAlive = setInterval(() => {}, 1 << 30);
-  process.on("SIGHUP", () => dlog("SIGHUP received — ignoring (detached service stays up)"));
-
-  if (debug) {
-    process.on("beforeExit", (code) => dlog(`beforeExit code=${code}`));
-    process.on("exit", (code) => dlog(`exit code=${code}`));
-    process.on("uncaughtException", (e) => dlog(`uncaughtException: ${(e as Error)?.stack ?? String(e)}`));
-    process.on("unhandledRejection", (r) => dlog(`unhandledRejection: ${String(r)}`));
-  }
-
-  await new Promise<void>((resolve) => {
-    const stop = (sig: string) => {
-      dlog(`${sig} — shutting down`);
-      clearInterval(keepAlive);
-      try { server.close(); } catch {}
-      try { fs.unlinkSync(socketPath); } catch {}
-      resolve();
-    };
-    process.on("SIGTERM", () => stop("SIGTERM"));
-    process.on("SIGINT", () => stop("SIGINT"));
-  });
-}
-
 async function cmdList(opts: ListOptions = {}): Promise<void> {
   const {
     json = false,
     showTags = false,
-    remote = false,
-    remotePeer = null,
     filterTags = {},
     statusFilter = null,
     olderThanMs = null,
@@ -1961,45 +1687,6 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
     const ka = sortKey(a), kb = sortKey(b);
     return ka < kb ? -1 : ka > kb ? 1 : 0;
   });
-
-  // Fetch relay hosts if --remote
-  let remoteHosts: {
-    label: string;
-    sessions: {
-      name: string;
-      status: string;
-      command?: string;
-      cwd?: string;
-      tags?: Record<string, string>;
-      displayName?: string;
-    }[];
-    error: string | null;
-  }[] = [];
-  if (remotePeer) {
-    // Fabric path: `fabric dial <peer> pty-remote` prints a local Unix socket
-    // that tunnels to the peer's exposed `pty remote-serve`; we speak our own
-    // list protocol over it and render it as one host group.
-    let error: string | null = null;
-    let sessions: typeof remoteHosts[number]["sessions"] = [];
-    try {
-      const dialSock = execFileSync(FABRIC_BIN, ["dial", remotePeer, PTY_REMOTE_ALPN], {
-        encoding: "utf-8", timeout: 10000,
-      }).trim();
-      if (!dialSock) throw new Error(`fabric dial ${remotePeer} returned no socket`);
-      sessions = await fetchRemoteList(dialSock);
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    }
-    remoteHosts = [{ label: remotePeer, sessions, error }];
-  } else if (remote) {
-    try {
-      const relayBin = execFileSync("which", ["pty-relay"], { encoding: "utf-8" }).trim();
-      const result = spawnSync(relayBin, ["ls", "--json"], { encoding: "utf-8", timeout: 5000 });
-      if (result.status === 0 && result.stdout.trim()) {
-        remoteHosts = JSON.parse(result.stdout);
-      }
-    } catch {}
-  }
 
   // Build the summary payload — used by both --json --summary and the
   // human-facing --summary rendering below. Oldest/newest are picked from
@@ -2058,11 +1745,7 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
       ...(s.metadata?.tags ? { tags: s.metadata.tags } : {}),
       ...(s.metadata?.displayName ? { displayName: s.metadata.displayName } : {}),
     }));
-    if (remote && remoteHosts.length > 0) {
-      console.log(JSON.stringify({ local: localOutput, remote: remoteHosts }));
-    } else {
-      console.log(JSON.stringify(localOutput));
-    }
+    console.log(JSON.stringify(localOutput));
     return;
   }
 
@@ -2088,7 +1771,7 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
     return;
   }
 
-  if (sessions.length === 0 && remoteHosts.length === 0) {
+  if (sessions.length === 0) {
     console.log("No active sessions.");
     return;
   }
@@ -2169,33 +1852,6 @@ async function cmdList(opts: ListOptions = {}): Promise<void> {
       const marker = strategyMarker(meta?.tags);
       const label = renderLabel(session, "\x1b[1;33m");
       console.log(`  \u26a0 ${label}${marker}${tagStr} (vanished, started ${ago}) — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
-    }
-  }
-
-  // Remote hosts — render with the same treatment as local: displayName
-  // in parens after the id, strategy marker, user-facing tags inline.
-  for (const host of remoteHosts) {
-    console.log("");
-    if (host.error) {
-      console.log(`\x1b[1m${host.label}\x1b[0m \x1b[31m(error: ${host.error})\x1b[0m`);
-      continue;
-    }
-    console.log(`\x1b[1m${host.label}\x1b[0m (${host.sessions.length} sessions):`);
-    const sortedRemote = [...host.sessions].sort((a, b) => {
-      const ka = a.displayName ?? a.name;
-      const kb = b.displayName ?? b.name;
-      return ka < kb ? -1 : ka > kb ? 1 : 0;
-    });
-    for (const s of sortedRemote) {
-      const icon = s.status === "running" ? "\u25cf" : "\u25cb";
-      const cwd = s.cwd ? shortPath(s.cwd) : "";
-      const cmd = s.command ?? "";
-      const labelBase = s.displayName
-        ? `\x1b[1;36m${s.displayName}\x1b[0m \x1b[2m(${s.name})\x1b[0m`
-        : `\x1b[1;36m${s.name}\x1b[0m`;
-      const tagStr = renderTags(s.tags, showTags);
-      const marker = strategyMarker(s.tags);
-      console.log(`  ${icon} ${labelBase}${marker}${tagStr} — ${cwd} — \x1b[2m${cmd}\x1b[0m`);
     }
   }
 }

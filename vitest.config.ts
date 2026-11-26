@@ -13,9 +13,6 @@ const HEAVY_PTY_TESTS = [
   "tests/integration.test.ts",
   "tests/screenshot.test.ts",
   "tests/resize-tui.test.ts",
-  "tests/remote-fabric.test.ts",
-  "tests/remote-reconnect.test.ts",
-  "tests/remote-exec-bridge.test.ts",
   // Real-IO / real-daemon timing tests that TIME OUT (5s default) under sustained
   // parallel load — they spawn daemons / do heavy event-log IO / drive a TUI and
   // pass in isolation but flake when the box is CPU-starved (many parallel PTY

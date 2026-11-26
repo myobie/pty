@@ -36,7 +36,6 @@ _pty() {
     'up:Start sessions from pty.toml'
     'down:Stop sessions from pty.toml'
     'test:Run the pty test suite (vitest)'
-    'remote-serve:Serve remote access control protocol'
   )
 
   _arguments -C \
@@ -69,7 +68,6 @@ _pty() {
           _arguments \
             '(r --auto-restart){r,--auto-restart}[Auto-restart if the session is exited]' \
             '--force[Attach even from inside another pty]' \
-            '--remote[Attach a session on a fabric peer]' \
             '1:session:_pty_sessions'
           ;;
         exec)
@@ -83,7 +81,6 @@ _pty() {
             '--full[Include full scrollback]' \
             '--wait[Wait until text appears]' \
             '(t --timeout){t,--timeout}[Timeout (seconds) for --wait]' \
-            '--remote[Peek a session on a fabric peer]' \
             '1:session:_pty_sessions'
           ;;
         send)
@@ -91,7 +88,6 @@ _pty() {
             '--seq[Ordered chunk / key event (repeatable)]' \
             '--with-delay[Delay between --seq items (sec)]' \
             '--paste[Wrap in bracketed-paste markers]' \
-            '--remote[Send to a session on a fabric peer]' \
             '1:session:_pty_sessions'
           ;;
         events)
@@ -108,7 +104,6 @@ _pty() {
             '--json[Emit JSON]' \
             '--tags[Include internal bookkeeping tags]' \
             '--filter-tag[Filter to k=v (repeatable, ALL match)]' \
-            '--remote[Include remote sessions via pty-relay]' \
             '--status[Filter by status]:running|exited|vanished' \
             '--older-than[Only sessions older than a duration]' \
             '--newer-than[Only sessions newer than a duration]' \
@@ -181,11 +176,6 @@ _pty() {
           _arguments \
             '--t[Run matching tests]' \
             '1:mode:(watch)'
-          ;;
-        remote-serve)
-          _arguments \
-            '--stdio[On-demand: serve one connection over stdio]' \
-            '--socket[Listening daemon: bind a Unix socket]'
           ;;
       esac
       ;;

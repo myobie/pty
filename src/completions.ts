@@ -85,7 +85,6 @@ const COMMANDS: readonly CommandSpec[] = [
     flags: [
       { name: "auto-restart", short: "r", desc: "Auto-restart if the session is exited" },
       { name: "force", desc: "Attach even from inside another pty" },
-      { name: "remote", desc: "Attach a session on a fabric peer" },
     ],
   },
   {
@@ -103,7 +102,6 @@ const COMMANDS: readonly CommandSpec[] = [
       { name: "full", desc: "Include full scrollback" },
       { name: "wait", desc: "Wait until text appears" },
       { name: "timeout", short: "t", desc: "Timeout (seconds) for --wait" },
-      { name: "remote", desc: "Peek a session on a fabric peer" },
     ],
   },
   {
@@ -114,7 +112,6 @@ const COMMANDS: readonly CommandSpec[] = [
       { name: "seq", desc: "Ordered chunk / key event (repeatable)" },
       { name: "with-delay", desc: "Delay between --seq items (sec)" },
       { name: "paste", desc: "Wrap in bracketed-paste markers" },
-      { name: "remote", desc: "Send to a session on a fabric peer" },
     ],
   },
   {
@@ -137,7 +134,6 @@ const COMMANDS: readonly CommandSpec[] = [
       JSON_FLAG,
       { name: "tags", desc: "Include internal bookkeeping tags" },
       { name: "filter-tag", desc: "Filter to k=v (repeatable, ALL match)" },
-      { name: "remote", desc: "Include remote sessions via pty-relay" },
       { name: "status", desc: "Filter by status", values: STATUS_VALUES },
       { name: "older-than", desc: "Only sessions older than a duration" },
       { name: "newer-than", desc: "Only sessions newer than a duration" },
@@ -233,14 +229,6 @@ const COMMANDS: readonly CommandSpec[] = [
     desc: "Run the pty test suite (vitest)",
     flags: [{ name: "t", desc: "Run matching tests" }],
     positionalValues: ["watch"],
-  },
-  {
-    name: "remote-serve",
-    desc: "Serve remote access control protocol",
-    flags: [
-      { name: "stdio", desc: "On-demand: serve one connection over stdio" },
-      { name: "socket", desc: "Listening daemon: bind a Unix socket" },
-    ],
   },
 ];
 
