@@ -16,7 +16,6 @@ For non-Node tools that want to read pty's state without paying Node startup. Th
 | `<name>.lock` | creation-race lock | 2 |
 | `theme` | last-selected TUI theme | 2 |
 | `<name>.json.tmp.<pid>.<rand>` | atomic-write tmp — readers MUST ignore | n/a |
-| `<name>.events.jsonl` | legacy event log written by older pty versions; no longer written, deleted when the session is cleaned up | n/a |
 
 **Tier 1**: we'll try not to break these; changes called out in CHANGELOG.
 **Tier 2**: pty-internal; may move freely.

@@ -48,8 +48,8 @@ pty no longer writes per-session `<name>.events.jsonl` logs:
 
 ### Storage format
 
-- `<name>.events.jsonl` is no longer written. A leftover file from an older
-  version is deleted when its session is cleaned up.
+- `<name>.events.jsonl` is no longer written. Leftover files from older
+  versions are ignored; delete them by hand if you want them gone.
 
 ### Removed: remote / pty-relay support
 

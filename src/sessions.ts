@@ -503,12 +503,6 @@ export function cleanupAll(name: string): void {
   try {
     fs.unlinkSync(getMetadataPath(name));
   } catch {}
-  // Legacy: versions before the events system was removed wrote a
-  // `<name>.events.jsonl` next to the metadata. Unlink it if present so
-  // upgraded registries don't accumulate orphans.
-  try {
-    fs.unlinkSync(path.join(getSessionDir(), `${name}.events.jsonl`));
-  } catch {}
   releaseLock(name);
 }
 

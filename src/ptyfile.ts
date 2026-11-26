@@ -5,7 +5,7 @@ import { parse as parseToml } from "smol-toml";
 const PTY_TOML = "pty.toml";
 
 export interface PtySessionDef {
-  /** Human-friendly label rendered by `pty ls` / events. By default:
+  /** Human-friendly label rendered by `pty ls`. By default:
    *  `<prefix>-<shortName>` if `prefix` is set, else `<shortName>`. The
    *  toml's optional `display_name = "..."` field overrides this. NOT the
    *  on-disk identifier — that's a separate short random id (or the toml's
