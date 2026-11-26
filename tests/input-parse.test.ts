@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseKey } from "../src/tui/input.ts";
+import { parseKey } from "../src/input.ts";
 
 function parse(s: string) {
   return parseKey(Buffer.from(s, "utf8"));

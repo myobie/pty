@@ -157,7 +157,7 @@ Tests use **vitest** and live in `tests/`. The `@compoundingtech/pty/testing` li
 - `sanitize.test.ts` — Unit tests for terminal sanitization escape sequences
 - `integration.test.ts` — Full integration tests that spawn real PTY sessions, connect clients via sockets, and verify behavior
 - `screenshot.test.ts` — Screenshot-based tests using `Session.server()` that capture terminal state (ANSI and plain text) and assert on visual output from real programs (vim, nano, ls, bash). Covers control characters, terminal resize, alternate screen buffer, multiple clients, unicode, and daemon spawning.
-- `tui.test.ts` — Interactive TUI tests using `Session.spawn()` that drive the `pty` session manager UI: session list rendering, filtering, keyboard navigation, attach/detach cycles, and the create wizard.
+- `tui.test.ts` — Interactive TUI tests using `Session.spawn()` that drive the `pty` session picker: session list rendering, filtering, keyboard navigation, attach/detach cycles, and one-keystroke create.
 
 All tests run in `/tmp/` directories to avoid polluting the project folder (e.g., vim swap files). Integration and screenshot tests use real processes and real Unix sockets. Each test creates a uniquely-named session and cleans up afterward. There is a `200ms` delay in some tests to allow xterm-headless to process async writes before checking screen state — this is a known characteristic of xterm's write pipeline, not a flaky test.
 
@@ -189,7 +189,9 @@ src/
   sessions.ts     Session discovery, socket/PID file management
   keys.ts         Key name resolution (e.g. "ctrl+c" → bytes)
   spawn.ts        Daemon spawning logic
-  tui/            Interactive session manager UI
+  interactive.ts  Interactive session picker (`pty` / `pty i`), plain ANSI
+  input.ts        Raw stdin key parsing for the picker (legacy + kitty CSI-u)
+  ansi.ts         stripAnsi / display-width / truncate helpers
   testing/        Testing library (exported as @compoundingtech/pty/testing)
     index.ts      Public re-exports
     session.ts    Session class (spawn + server backends)

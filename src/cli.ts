@@ -50,7 +50,7 @@ async function runInteractive(options?: { preselectNew?: boolean; filterTags?: R
       "  The interactive picker would render inside your current session and detach would route to the outer client.\n" +
       "  Detach first (Ctrl+\\) and run `pty` from outside, or pass --force to open the picker anyway.",
   });
-  const mod = await import("./tui/interactive.ts");
+  const mod = await import("./interactive.ts");
   await mod.runInteractive(options);
 }
 

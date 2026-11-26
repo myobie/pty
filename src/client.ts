@@ -12,7 +12,7 @@ import {
   decodeExit,
 } from "./protocol.ts";
 import { getSocketPath } from "./sessions.ts";
-import { stripAnsi } from "./tui/colors.ts";
+import { stripAnsi } from "./ansi.ts";
 import { BRACKETED_PASTE_START, BRACKETED_PASTE_END } from "./paste.ts";
 
 const DETACH_KEY = 0x1c; // Ctrl+\ (legacy encoding)

@@ -7,7 +7,6 @@ import { defineConfig } from "vitest/config";
 // load" class that erodes trust. Run them in a NON-PARALLEL project so at most
 // one heavy PTY test runs at a time; the rest of the suite stays fully parallel.
 const HEAVY_PTY_TESTS = [
-  "demos/agent-teams/agents-integration.test.ts",
   "tests/tui.test.ts",
   "tests/scrollback-fidelity.test.ts",
   "tests/integration.test.ts",
@@ -15,12 +14,11 @@ const HEAVY_PTY_TESTS = [
   "tests/resize-tui.test.ts",
   "tests/attach-detach-cli.test.ts",
   // Real-IO / real-daemon timing tests that TIME OUT (5s default) under sustained
-  // parallel load — they spawn daemons / do heavy event-log IO / drive a TUI and
+  // parallel load — they spawn daemons / do heavy IO / drive a TUI and
   // pass in isolation but flake when the box is CPU-starved (many parallel PTY
   // spawns + a busy host). Same "green in isolation, red under load" class as the
   // rest of this list; serialize them so at most one runs at a time.
   "tests/display-name.test.ts",
-  "demos/reminders/reminders-integration.test.ts",
 ];
 
 // Runs once per worker before any test module — scrubs ambient
@@ -40,7 +38,7 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["tests/**/*.test.ts", "demos/**/*.test.ts"],
+          include: ["tests/**/*.test.ts"],
           exclude: ["node_modules/**", ...HEAVY_PTY_TESTS],
           setupFiles,
           retry,

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Removed: the TUI framework and demos
+
+- The `@compoundingtech/pty/tui` export (declarative framework, widgets,
+  signals, cell-buffer renderer) and the `demos/` apps are gone.
+- The interactive session picker (`pty`, `pty i`) is now a small plain-ANSI
+  module (`src/interactive.ts`) with the same keys and behavior — filter,
+  arrows, Enter to attach / re-run / create, Esc / `q` to quit,
+  `--preselect-new`, `--filter-tag`. The color-theme switcher (`ctrl+g`) and
+  the `theme` file under `$PTY_ROOT` are gone.
+- Dropped dependencies: `@preact/signals-core`, `@xterm/addon-unicode11`.
+
 ### Removed: supervisor features
 
 pty wraps processes; it no longer supervises them. A supervisor, if wanted,

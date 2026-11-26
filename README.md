@@ -22,7 +22,6 @@ Run `pty` with no arguments to launch the interactive session manager:
 
 ```
 ╭─ pty ────────────────────────────────────────────────────────────╮
-│                                                                  │
 │  Filter: (type to filter)                                        │
 │                                                                  │
 │  ● webserver      ~/projects/myapp          node server.js       │
@@ -32,10 +31,10 @@ Run `pty` with no arguments to launch the interactive session manager:
 │  + Create new session...                                         │
 │                                                                  │
 ╰──────────────────────────────────────────────────────────────────╯
- ↑↓ select  ⏎ attach  q quit
+ ↑↓ select  ⏎ attach  esc clear/quit  q quit
 ```
 
-Arrow keys to navigate, type to filter, Enter to attach, `q` to quit. Creating a new session walks through a directory picker and name/command prompt.
+Arrow keys to navigate, type to filter, Enter to attach, `q` (or Esc with an empty filter) to quit. Enter on an exited session re-runs it with its stored command; Enter on "Create new session..." starts your `$SHELL` in `$HOME` with a random id.
 
 When you detach from a session entered via the interactive list (`Ctrl+\`), you return to the list. The session keeps running in the background.
 
@@ -43,8 +42,8 @@ When you detach from a session entered via the interactive list (`Ctrl+\`), you 
 
 ```sh
 pty                                       # interactive session manager
-pty --preselect-new                       # open the TUI with "Create new session..." selected
-pty --filter-tag layout=work              # TUI filtered by tag; new sessions inherit the tag
+pty --preselect-new                       # open the picker with "Create new session..." selected
+pty --filter-tag layout=work              # picker filtered by tag; new sessions inherit the tag
 pty run -- node server.js                          # random id + auto display label
 pty run --id myserver -- node server.js            # pin an explicit on-disk id
 pty run --name "My API Server" -- node server.js   # set an explicit display label (any length)
@@ -308,21 +307,6 @@ await session.close();
 Works with any process: CLI tools, interactive TUIs, shells, vim, even `top`. The test runs in a real PTY with a real xterm terminal emulator, so you test exactly what users see.
 
 See **[docs/testing.md](docs/testing.md)** for the full API reference, key names, patterns, and tips.
-
-## TUI Framework (alpha)
-
-@compoundingtech/pty also includes an experimental declarative TUI framework for building terminal interfaces with reactive signals, layout, and efficient cell-buffer diffing. Import from `@compoundingtech/pty/tui`.
-
-> **Alpha** — the TUI framework API is unstable and will change. Use it for experiments, not production.
-
-The `demos/` directory has four working apps built with the framework:
-
-- **file-browser** — two-pane directory tree + file preview with soft-wrap and markdown highlighting
-- **reminders** — full CRUD backed by `.md` files, three views (list, board, calendar), overlays
-- **agent-teams** — live dashboard of a simulated AI agent hierarchy with real-time updates
-- **playground** — interactive catalog of every TUI widget — atoms, layout, inputs, lists, data, overlays, and composition patterns, each with a live example and source snippet. A reference for anyone building on the TUI framework.
-
-Run them with `node --experimental-strip-types demos/{name}/main.ts` (or `./demos/run <name>`). Each demo includes unit tests and PTY integration tests that exercise the testing library.
 
 ## Skill Reference
 

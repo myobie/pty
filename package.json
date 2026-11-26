@@ -2,7 +2,7 @@
   "name": "@compoundingtech/pty",
   "version": "0.12.0",
   "private": true,
-  "description": "Persistent terminal sessions with detach/attach, plus a Playwright-style testing library for TUI apps",
+  "description": "Persistent terminal sessions with detach/attach, plus a Playwright-style testing library for terminal apps",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -35,10 +35,6 @@
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
     },
-    "./tui": {
-      "types": "./dist/tui/index.d.ts",
-      "default": "./dist/tui/index.js"
-    },
     "./client": {
       "types": "./dist/client-api.d.ts",
       "default": "./dist/client-api.js"
@@ -68,16 +64,13 @@
     "verify-docs": "node scripts/verify-docs.ts"
   },
   "dependencies": {
-    "@preact/signals-core": "^1.14.0",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
     "node-pty": "^1.0.0",
     "smol-toml": "^1.6.1"
   },
   "devDependencies": {
-    "@preact/signals-core": "^1.14.0",
     "@types/node": "^25.3.5",
-    "@xterm/addon-unicode11": "^0.9.0",
     "esbuild": "^0.27.4",
     "typescript": "^5.7.0",
     "vitest": "^4.1.1"
