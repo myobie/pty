@@ -1,13 +1,13 @@
 // Interactive session picker (`pty`, `pty i`): a fullscreen list of sessions
-// with a fuzzy filter. Enter attaches (or re-runs an exited session, or
-// creates a new shell session); Ctrl+\ inside the session returns here.
+// with a fuzzy filter. Enter attaches to a running session (or creates a
+// new shell session; it never restarts an exited one); Ctrl+\ inside the session returns here.
 //
 // Plain ANSI rendering — a full redraw of every line on each change.
 import * as os from "node:os";
 import { randomBytes } from "node:crypto";
 import { attach } from "./client.ts";
 import {
-  listSessions, acquireLock, releaseLock, cleanupAll, type SessionInfo,
+  listSessions, acquireLock, releaseLock, type SessionInfo,
 } from "./sessions.ts";
 import { spawnDaemon } from "./spawn.ts";
 import { matchesAllTags, isReservedTagKey } from "./tags.ts";
@@ -174,6 +174,8 @@ const state = {
   scroll: 0,
   /** From `--filter-tag`: restricts the list and is applied to new sessions. */
   filterTags: {} as Record<string, string>,
+  /** A one-line message for the footer, cleared by the next key. */
+  notice: "",
 };
 
 let active = false;
@@ -278,7 +280,9 @@ function render(): void {
     top,
     ...body.slice(0, rows - 3).map((l) => `│ ${l}${" ".repeat(Math.max(0, inner - visibleLength(l)))} │`),
     bottom,
-    `${DIM}${truncate(" ↑↓ select  ⏎ attach  esc clear/quit  q quit", cols)}${RESET}`,
+    state.notice
+      ? `${BOLD}${truncate(" " + state.notice, cols)}${RESET}`
+      : `${DIM}${truncate(" ↑↓ select  ⏎ attach  esc clear/quit  q quit", cols)}${RESET}`,
   ];
   process.stdout.write(`${ESC}?25l${ESC}H` + lines.map((l) => l + `${ESC}K`).join("\r\n"));
 }
@@ -349,6 +353,7 @@ function stopPolling(): void {
 function handleKey(key: KeyEvent): void {
   const list = items();
   if (key.ctrl && key.name === "c") quit(130);
+  if (state.notice) { state.notice = ""; render(); }
   if (key.name === "up") { state.selected = Math.max(0, state.selected - 1); render(); return; }
   if (key.name === "down") { state.selected = Math.min(list.length - 1, state.selected + 1); render(); return; }
   if (key.name === "return") {
@@ -356,7 +361,11 @@ function handleKey(key: KeyEvent): void {
     if (!item) return;
     if (item.type === "create") void doCreate();
     else if (item.session!.status === "running") doAttach(item.session!.name);
-    else void doRerun(item.session!);
+    else {
+      // Never restart from the picker: it is too easy to do by accident.
+      state.notice = `Exited. Restart with pty run or pty up; remove: pty rm ${item.session!.name}`;
+      render();
+    }
     return;
   }
   if (key.name === "escape") {
@@ -386,24 +395,6 @@ function doAttach(name: string): void {
     render();
   };
   attach({ name, onDetach: back, onExit: back });
-}
-
-/** Re-run an exited/vanished session from its stored metadata. */
-async function doRerun(session: SessionInfo): Promise<void> {
-  const meta = session.metadata;
-  cleanupAll(session.name);
-  if (!meta) { await refresh(); return; }
-  try {
-    await spawnDaemon({
-      name: session.name, command: meta.command, args: meta.args,
-      displayCommand: meta.displayCommand, cwd: meta.cwd, tags: meta.tags,
-      ...(meta.displayName ? { displayName: meta.displayName } : {}),
-    });
-  } catch {
-    await refresh();
-    return;
-  }
-  doAttach(session.name);
 }
 
 /** One-keystroke create: the user's shell in $HOME, random id, no

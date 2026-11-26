@@ -34,7 +34,7 @@ Run `pty` with no arguments to launch the interactive session manager:
  ↑↓ select  ⏎ attach  esc clear/quit  q quit
 ```
 
-Arrow keys to navigate, type to filter, Enter to attach, `q` (or Esc with an empty filter) to quit. Enter on an exited session re-runs it with its stored command; Enter on "Create new session..." starts your `$SHELL` in `$HOME` with a random id.
+Arrow keys to navigate, type to filter, Enter to attach, `q` (or Esc with an empty filter) to quit. Enter on an exited session does nothing (it shows how to restart or remove it); Enter on "Create new session..." starts your `$SHELL` in `$HOME` with a random id.
 
 When you detach from a session entered via the interactive list (`Ctrl+\`), you return to the list. The session keeps running in the background.
 

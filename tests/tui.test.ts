@@ -305,6 +305,39 @@ describe("interactive TUI", () => {
   );
 
   it(
+    "Enter on an exited session does not restart it",
+    async () => {
+      const sessionDir = makeSessionDir();
+      const name = uniqueName();
+      const marker = path.join(sessionDir, "ran");
+      // Each run of the command appends a line, so a restart would show up.
+      // keep=true so the exited session stays listed instead of self-removing.
+      await new Promise<void>((resolve, reject) => {
+        spawn(nodeBin, [cliPath, "run", "-d", "--id", name, "--name", `${name}-x`, "--cwd", "/tmp", "--tag", "keep=true", "--",
+          "sh", "-c", `echo x >> ${marker}; sleep 0.5`], {
+          env: { ...process.env, PTY_SESSION_DIR: sessionDir },
+          stdio: "ignore",
+        }).on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`pty run exited ${code}`))));
+      });
+
+      const tui = createTuiSession(sessionDir);
+      await tui.waitForText("exited", 10000);
+      tui.type(name);
+      await tui.waitForAbsent("Create new session", 5000);
+      tui.press("return");
+      const ss = await tui.waitForText("Exited. Restart", 5000);
+      expect(ss.text).toContain(`pty rm ${name}`);
+      await new Promise((r) => setTimeout(r, 1000));
+      expect(fs.readFileSync(marker, "utf8")).toBe("x\n");
+      expect(fs.existsSync(path.join(sessionDir, `${name}.sock`))).toBe(false);
+      // Any key clears the notice.
+      tui.press("down");
+      await tui.waitForAbsent("Exited. Restart", 5000);
+    },
+    20000
+  );
+
+  it(
     "interactive list renders user tags inline as #key=value next to session name",
     async () => {
       const sessionDir = makeSessionDir();
