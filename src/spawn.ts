@@ -7,7 +7,7 @@ import { getSocketPath } from "./sessions.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** Allow overriding the server module path (used by the bundled supervisor
+/** Allow overriding the server module path (used by bundled consumers
  *  and test harnesses). When set, takes precedence over both the on-disk
  *  fast path and the CLI delegation fallback. Pass null/empty to clear. */
 let _serverModulePath: string | null = null;

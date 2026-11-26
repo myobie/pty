@@ -1,7 +1,6 @@
 // Concurrent writer corruption regression. Originally reported against
 // `pty tag` — two calls racing on the same `<name>.json.tmp` path could
-// leave a corrupted JSON file behind. Same bug class lived in the
-// supervisor state save and the `pty supervisor reset` path.
+// leave a corrupted JSON file behind.
 //
 // These tests spawn N child processes that race on the same session and
 // assert the persisted file is ALWAYS valid JSON. Last-
